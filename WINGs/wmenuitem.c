@@ -69,6 +69,8 @@ void WMDestroyMenuItem(WMMenuItem * item)
 
 	if (item->mixedStateImage)
 		WMReleasePixmap(item->mixedStateImage);
+
+	wfree(item);
 }
 
 Bool WMGetMenuItemEnabled(WMMenuItem * item)

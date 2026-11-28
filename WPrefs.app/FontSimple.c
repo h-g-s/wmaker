@@ -23,6 +23,8 @@
 #include <unistd.h>
 #include <fontconfig/fontconfig.h>
 #include <math.h>
+#include <X11/keysym.h>
+#include <X11/Xft/Xft.h>
 
 /* workaround for older fontconfig, that doesn't define these constants */
 #ifndef FC_WEIGHT_NORMAL
@@ -49,7 +51,8 @@
 # define FC_WIDTH_ULTRAEXPANDED      200
 #endif
 
-#define SAMPLE_TEXT "The Lazy Fox Jumped Ipsum Foobar 1234 - 56789"
+#define FONT_OPTION_COUNT 8
+#define PREVIEW_CACHE_SIZE 64
 
 typedef struct {
 	int weight;
@@ -68,6 +71,26 @@ typedef struct {
 	FontFamily *families;
 } FontList;
 
+typedef struct _Panel _Panel;
+
+typedef struct {
+	_Panel *panel;
+	WMButton *family;
+	WMPopUpButton *style;
+	WMPopUpButton *size;
+	char *name;
+	int familyIndex;
+} FontRow;
+
+typedef struct {
+	int family, weight, width, slant;
+	double size;
+	unsigned long used;
+	WMFont *font;
+	Pixmap normal, selected;
+	unsigned int imageWidth, imageHeight;
+} PreviewEntry;
+
 typedef struct _Panel {
 	WMBox *box;
 	char *sectionName;
@@ -78,17 +101,20 @@ typedef struct _Panel {
 
 	WMWidget *parent;
 
-	WMPopUpButton *optionP;
-
-	WMList *familyL;
-	WMList *styleL;
-
-	WMList *sizeL;
-
-	WMTextField *sampleT;
-
 	FontList *fonts;
-	Bool loading;
+	FontRow rows[FONT_OPTION_COUNT];
+	struct {
+		int widgetClass;
+		WMView *view;
+	} popup;
+	WMList *familyList;
+	FontRow *activeRow;
+	FontStyle popupStyle;
+	WMWidget *pressed;
+	Bool pointerGrabbed, keyboardGrabbed;
+	PreviewEntry previewCache[PREVIEW_CACHE_SIZE];
+	unsigned long previewClock;
+	int previewSize;
 } _Panel;
 
 #define ICON_FILE	"fonts"
@@ -106,6 +132,8 @@ static const struct {
 	{ "SystemFont", N_("System Font") },
 	{ "BoldSystemFont", N_("Bold System Font")}
 };
+
+_Static_assert(wlengthof_nocheck(fontOptions) == FONT_OPTION_COUNT, "font option count mismatch");
 
 static const char *standardSizes[] = {
 	"6",
@@ -192,6 +220,20 @@ static int compare_styles(const void *a, const void *b)
 	return (sa->width - sb->width);
 }
 
+static void addGenericFamily(FontList *fonts, const char *name)
+{
+	FontFamily *family = &fonts->families[fonts->familyn++];
+
+	family->name = wstrdup(name);
+	family->stylen = 4;
+	family->styles = wmalloc(sizeof(FontStyle) * family->stylen);
+	for (int i = 0; i < family->stylen; i++) {
+		family->styles[i].weight = i < 2 ? FC_WEIGHT_NORMAL : FC_WEIGHT_BOLD;
+		family->styles[i].slant = i % 2 ? FC_SLANT_ITALIC : FC_SLANT_ROMAN;
+		family->styles[i].width = FC_WIDTH_NORMAL;
+	}
+}
+
 static void lookup_available_fonts(_Panel * panel)
 {
 	FcPattern *pat = FcPatternCreate();
@@ -207,7 +249,7 @@ static void lookup_available_fonts(_Panel * panel)
 	if (fonts) {
 		int i;
 
-		panel->fonts->families = wmalloc(sizeof(FontFamily) * (fonts->nfont + 2));
+		panel->fonts->families = wmalloc(sizeof(FontFamily) * (fonts->nfont + 3));
 
 		for (i = 0; i < fonts->nfont; i++) {
 			char *name;
@@ -261,91 +303,14 @@ static void lookup_available_fonts(_Panel * panel)
 		FcPatternDestroy(pat);
 	if (!panel->fonts->families) {
 		wwarning(_("could not enumerate available fonts"));
-		panel->fonts->families = wmalloc(sizeof(FontFamily) * 2);
+		panel->fonts->families = wmalloc(sizeof(FontFamily) * 3);
 	}
-
-	panel->fonts->families[panel->fonts->familyn++].name = wstrdup("sans serif");
-	family = panel->fonts->families + panel->fonts->familyn - 1;
-	family->styles = wmalloc(sizeof(FontStyle) * 2);
-	family->stylen = 2;
-	family->styles[0].weight = FC_WEIGHT_MEDIUM;
-	family->styles[0].slant = FC_SLANT_ROMAN;
-	family->styles[0].width = FC_WIDTH_NORMAL;
-	family->styles[1].weight = FC_WEIGHT_BOLD;
-	family->styles[1].slant = FC_SLANT_ROMAN;
-	family->styles[1].width = FC_WIDTH_NORMAL;
-
-	panel->fonts->families[panel->fonts->familyn++].name = wstrdup("serif");
-	family = panel->fonts->families + panel->fonts->familyn - 1;
-	family->styles = wmalloc(sizeof(FontStyle) * 2);
-	family->stylen = 2;
-	family->styles[0].weight = FC_WEIGHT_MEDIUM;
-	family->styles[0].slant = FC_SLANT_ROMAN;
-	family->styles[0].width = FC_WIDTH_NORMAL;
-	family->styles[1].weight = FC_WEIGHT_BOLD;
-	family->styles[1].slant = FC_SLANT_ROMAN;
-	family->styles[1].width = FC_WIDTH_NORMAL;
+	addGenericFamily(panel->fonts, "sans serif");
+	addGenericFamily(panel->fonts, "serif");
+	addGenericFamily(panel->fonts, "monospace");
 }
 
-static char *getSelectedFont(_Panel * panel, FcChar8 * curfont)
-{
-	WMListItem *item;
-	FcPattern *pat;
-	char *name;
-
-	if (curfont)
-		pat = FcNameParse(curfont);
-	else
-		pat = FcPatternCreate();
-
-	item = WMGetListSelectedItem(panel->familyL);
-	if (item) {
-		FcPatternDel(pat, FC_FAMILY);
-		FcPatternAddString(pat, FC_FAMILY, (FcChar8 *) item->text);
-	}
-
-	item = WMGetListSelectedItem(panel->styleL);
-	if (item) {
-		FontStyle *style = (FontStyle *) item->clientData;
-
-		FcPatternDel(pat, FC_WEIGHT);
-		FcPatternAddInteger(pat, FC_WEIGHT, style->weight);
-
-		FcPatternDel(pat, FC_WIDTH);
-		FcPatternAddInteger(pat, FC_WIDTH, style->width);
-
-		FcPatternDel(pat, FC_SLANT);
-		FcPatternAddInteger(pat, FC_SLANT, style->slant);
-	}
-
-	item = WMGetListSelectedItem(panel->sizeL);
-	if (item) {
-		FcPatternDel(pat, FC_PIXEL_SIZE);
-		FcPatternAddDouble(pat, FC_PIXEL_SIZE, atoi(item->text));
-	}
-
-	name = (char *)FcNameUnparse(pat);
-	FcPatternDestroy(pat);
-
-	return name;
-}
-
-static void updateSampleFont(_Panel * panel)
-{
-	WMMenuItem *item = WMGetPopUpButtonMenuItem(panel->optionP,
-						    WMGetPopUpButtonSelectedItem(panel->optionP));
-	char *fn = WMGetMenuItemRepresentedObject(item);
-
-	if (fn) {
-		WMFont *font = WMCreateFont(WMWidgetScreen(panel->box), fn);
-		if (font) {
-			WMSetTextFieldFont(panel->sampleT, font);
-			WMReleaseFont(font);
-		}
-	}
-}
-
-static void styleName(FontStyle *style, char *buffer)
+static void styleName(const FontStyle *style, char *buffer)
 {
 	const char *weight = "", *slant = "", *width = "";
 
@@ -364,399 +329,764 @@ static void styleName(FontStyle *style, char *buffer)
 		strcpy(buffer, "Roman");
 }
 
-static void selectedFamily(WMWidget * w, void *data)
+static FcPattern *rowPattern(FontRow *row)
 {
-	_Panel *panel = (_Panel *) data;
-	WMListItem *item;
-	FontStyle *oldStyle = NULL;
-	char buffer[1024];
+	FcPattern *pattern = row->name ? FcNameParse((FcChar8 *)row->name) : FcPatternCreate();
 
-	/* Parameter not used, but tell the compiler that it is ok */
-	(void) w;
+	if (!pattern)
+		wwarning(_("could not parse font specification: %s"), row->name ? row->name : "");
+	return pattern;
+}
 
-	item = WMGetListSelectedItem(panel->styleL);
-	if (item)
-		oldStyle = (FontStyle *) item->clientData;
+static void patternStyle(FcPattern *pattern, FontStyle *style)
+{
+	FcPattern *matched = NULL, *source = pattern;
+	FcChar8 *namedStyle;
 
-	item = WMGetListSelectedItem(panel->familyL);
+	if (FcPatternGetString(pattern, FC_STYLE, 0, &namedStyle) == FcResultMatch) {
+		FcPattern *query = FcPatternDuplicate(pattern);
 
-	if (item) {
-		FontFamily *family = (FontFamily *) item->clientData;
-		int i, oldi = 0, oldscore = 0;
+		if (query) {
+			FcResult result;
 
-		WMClearList(panel->styleL);
-		for (i = 0; i < family->stylen; i++) {
-			WMListItem *item;
-
-			styleName(family->styles + i, buffer);
-
-			item = WMAddListItem(panel->styleL, buffer);
-			item->clientData = family->styles + i;
-
-			if (oldStyle) {
-				int score = 0;
-
-				if (oldStyle->width == family->styles[i].width)
-					score |= 1;
-				if (oldStyle->weight == family->styles[i].weight)
-					score |= 2;
-				if (oldStyle->slant == family->styles[i].slant)
-					score |= 4;
-
-				if (score > oldscore) {
-					oldi = i;
-					oldscore = score;
-				}
-			}
+			FcConfigSubstitute(NULL, query, FcMatchPattern);
+			FcDefaultSubstitute(query);
+			matched = FcFontMatch(NULL, query, &result);
+			FcPatternDestroy(query);
 		}
-		WMSelectListItem(panel->styleL, oldi);
-
-		if (!panel->loading) {
-			int index = WMGetPopUpButtonSelectedItem(panel->optionP);
-			WMMenuItem *item = WMGetPopUpButtonMenuItem(panel->optionP, index);
-			FcChar8 *ofont;
-			char *nfont;
-
-			ofont = (FcChar8 *) WMGetMenuItemRepresentedObject(item);
-			nfont = getSelectedFont(panel, ofont);
-			if (ofont)
-				wfree(ofont);
-			WMSetMenuItemRepresentedObject(item, nfont);
-		}
-		if (!panel->loading)
-			updateSampleFont(panel);
+		if (matched)
+			source = matched;
+		else
+			wwarning(_("could not resolve named font style: %s"), namedStyle);
 	}
+	if (FcPatternGetInteger(source, FC_WEIGHT, 0, &style->weight) != FcResultMatch)
+		style->weight = FC_WEIGHT_NORMAL;
+	if (FcPatternGetInteger(source, FC_WIDTH, 0, &style->width) != FcResultMatch)
+		style->width = FC_WIDTH_NORMAL;
+	if (FcPatternGetInteger(source, FC_SLANT, 0, &style->slant) != FcResultMatch)
+		style->slant = FC_SLANT_ROMAN;
+	if (matched)
+		FcPatternDestroy(matched);
 }
 
-static void selected(WMWidget * w, void *data)
+static void setPatternStyle(FcPattern *pattern, const FontStyle *style)
 {
-	_Panel *panel = (_Panel *) data;
-	int index = WMGetPopUpButtonSelectedItem(panel->optionP);
-	WMMenuItem *item = WMGetPopUpButtonMenuItem(panel->optionP, index);
-	FcChar8 *ofont;
-	char *nfont;
-
-	/* Parameter not used, but tell the compiler that it is ok */
-	(void) w;
-
-	ofont = (FcChar8 *) WMGetMenuItemRepresentedObject(item);
-	nfont = getSelectedFont(panel, ofont);
-	if (ofont)
-		wfree(ofont);
-
-	WMSetMenuItemRepresentedObject(item, nfont);
-
-	updateSampleFont(panel);
+	FcPatternDel(pattern, FC_WEIGHT);
+	FcPatternDel(pattern, FC_WIDTH);
+	FcPatternDel(pattern, FC_SLANT);
+	FcPatternDel(pattern, FC_STYLE);
+	FcPatternAddInteger(pattern, FC_WEIGHT, style->weight);
+	FcPatternAddInteger(pattern, FC_WIDTH, style->width);
+	FcPatternAddInteger(pattern, FC_SLANT, style->slant);
 }
 
-static void selectedOption(WMWidget * w, void *data)
+static Bool savePattern(FontRow *row, FcPattern *pattern)
 {
-	_Panel *panel = (_Panel *) data;
-	int index = WMGetPopUpButtonSelectedItem(panel->optionP);
-	WMMenuItem *item = WMGetPopUpButtonMenuItem(panel->optionP, index);
-	char *font;
+	char *name = (char *)FcNameUnparse(pattern);
 
-	/* Parameter not used, but tell the compiler that it is ok */
-	(void) w;
+	if (!name) {
+		wwarning(_("could not serialize font specification"));
+		return False;
+	}
+	wfree(row->name);
+	row->name = name;
+	return True;
+}
 
-	font = (char *)WMGetMenuItemRepresentedObject(item);
-	panel->loading = True;
-	WMClearList(panel->styleL);
-	WMSelectListItem(panel->familyL, -1);
-	WMSelectListItem(panel->sizeL, -1);
+static double effectivePixels(FcPattern *pattern)
+{
+	double size;
+
+	if (FcPatternGetDouble(pattern, FC_PIXEL_SIZE, 0, &size) != FcResultMatch) {
+		FcPattern *substituted = FcPatternDuplicate(pattern);
+
+		if (!substituted) {
+			wwarning(_("could not determine font size"));
+			return 10;
+		}
+		FcDefaultSubstitute(substituted);
+		if (FcPatternGetDouble(substituted, FC_PIXEL_SIZE, 0, &size) != FcResultMatch)
+			size = 10;
+		FcPatternDestroy(substituted);
+	}
+	return isfinite(size) ? size : 10;
+}
+
+static double previewPixels(FontRow *row, FcPattern *pattern)
+{
+	double size = effectivePixels(pattern);
+
+	if (size < 6)
+		return 6;
+	if (size > row->panel->previewSize)
+		return row->panel->previewSize;
+	return size;
+}
+
+static void releasePreviewImages(WMScreen *screen, PreviewEntry *entry)
+{
+	if (entry->normal || entry->selected) {
+		Drawable current = XftDrawDrawable(screen->xftdraw);
+
+		if (current == entry->normal || current == entry->selected)
+			XftDrawChange(screen->xftdraw, screen->rootWin);
+		if (entry->normal)
+			XFreePixmap(screen->display, entry->normal);
+		if (entry->selected)
+			XFreePixmap(screen->display, entry->selected);
+	}
+	entry->normal = entry->selected = None;
+	entry->imageWidth = entry->imageHeight = 0;
+}
+
+/* The bounded cache holds only fonts and preview images which have been displayed. */
+static PreviewEntry *previewEntry(FontRow *row, int familyIndex, FcPattern *pattern,
+				  const FontStyle *resolvedStyle)
+{
+	_Panel *panel = row->panel;
+	FontStyle style;
+	PreviewEntry *entry = NULL;
+	FcPattern *preview;
+	WMFont *font;
+	char *name;
+	double size = previewPixels(row, pattern);
+
+	if (resolvedStyle)
+		style = *resolvedStyle;
+	else
+		patternStyle(pattern, &style);
+	for (int i = 0; i < PREVIEW_CACHE_SIZE; i++) {
+		PreviewEntry *candidate = &panel->previewCache[i];
+
+		if (candidate->font && candidate->family == familyIndex && candidate->size == size &&
+		    candidate->weight == style.weight && candidate->width == style.width &&
+		    candidate->slant == style.slant) {
+			candidate->used = ++panel->previewClock;
+			return candidate;
+		}
+		if (!entry || !candidate->font || (entry->font && candidate->used < entry->used))
+			entry = candidate;
+	}
+	preview = FcPatternCreate();
+	if (!preview) {
+		wwarning(_("could not create font preview"));
+		return NULL;
+	}
+	FcPatternAddString(preview, FC_FAMILY, (FcChar8 *)panel->fonts->families[familyIndex].name);
+	setPatternStyle(preview, &style);
+	FcPatternAddDouble(preview, FC_PIXEL_SIZE, size);
+	name = (char *)FcNameUnparse(preview);
+	FcPatternDestroy(preview);
+	if (!name) {
+		wwarning(_("could not serialize font preview"));
+		return NULL;
+	}
+	font = WMCreateFont(WMWidgetScreen(panel->box), name);
+	if (!font)
+		wwarning(_("could not load font: %s"), name);
+	FcStrFree((FcChar8 *)name);
+	if (!font)
+		return NULL;
+	if (entry->font) {
+		releasePreviewImages(WMWidgetScreen(panel->box), entry);
+		WMReleaseFont(entry->font);
+	}
+	entry->family = familyIndex;
+	entry->weight = style.weight;
+	entry->width = style.width;
+	entry->slant = style.slant;
+	entry->size = size;
+	entry->font = font;
+	entry->used = ++panel->previewClock;
+	return entry;
+}
+
+static WMFont *previewFont(FontRow *row, int familyIndex, FcPattern *pattern)
+{
+	PreviewEntry *entry = previewEntry(row, familyIndex, pattern, NULL);
+
+	return entry ? entry->font : NULL;
+}
+
+static void updateFamilyButton(FontRow *row)
+{
+	FcPattern *pattern = rowPattern(row);
+	WMFont *font = NULL;
+	char *family = NULL;
+
+	if (pattern)
+		FcPatternGetString(pattern, FC_FAMILY, 0, (FcChar8 **)&family);
+	WMSetButtonText(row->family, family ? family : _("(not set)"));
+	if (pattern && row->familyIndex >= 0)
+		font = previewFont(row, row->familyIndex, pattern);
 	if (font) {
-		FcPattern *pat;
+		WMRetainFont(font);
+	} else if (pattern && family) {
+		FcPattern *preview = FcPatternDuplicate(pattern);
 
-		pat = FcNameParse((FcChar8 *) font);
-		if (pat) {
+		if (preview) {
 			char *name;
-			int weight, slant, width;
-			double size;
-			int distance, closest, found;
-			int i;
 
-			FcDefaultSubstitute(pat);
-
-			if (FcPatternGetString(pat, FC_FAMILY, 0, (FcChar8 **) & name) != FcResultMatch)
-				name = "sans serif";
-
-			found = 0;
-			/* select family */
-			for (i = 0; i < WMGetListNumberOfRows(panel->familyL); i++) {
-				WMListItem *item = WMGetListItem(panel->familyL, i);
-				FontFamily *family = (FontFamily *) item->clientData;
-
-				if (strcasecmp(family->name, name) == 0) {
-					found = 1;
-					WMSelectListItem(panel->familyL, i);
-					WMSetListPosition(panel->familyL, i);
-					break;
-				}
+			FcPatternDel(preview, FC_PIXEL_SIZE);
+			FcPatternAddDouble(preview, FC_PIXEL_SIZE, previewPixels(row, pattern));
+			name = (char *)FcNameUnparse(preview);
+			if (name) {
+				font = WMCreateFont(WMWidgetScreen(row->family), name);
+				if (!font)
+					wwarning(_("could not load font: %s"), name);
+				FcStrFree((FcChar8 *)name);
 			}
-			if (!found)
-				WMSelectListItem(panel->familyL, -1);
-			selectedFamily(panel->familyL, panel);
-
-			/* select style */
-			if (FcPatternGetInteger(pat, FC_WEIGHT, 0, &weight) != FcResultMatch)
-				weight = FC_WEIGHT_NORMAL;
-			if (FcPatternGetInteger(pat, FC_WIDTH, 0, &width) != FcResultMatch)
-				width = FC_WIDTH_NORMAL;
-			if (FcPatternGetInteger(pat, FC_SLANT, 0, &slant) != FcResultMatch)
-				slant = FC_SLANT_ROMAN;
-
-			if (FcPatternGetDouble(pat, FC_PIXEL_SIZE, 0, &size) != FcResultMatch)
-				size = 10.0;
-
-			for (i = 0, found = 0, closest = 0; i < WMGetListNumberOfRows(panel->styleL); i++) {
-				WMListItem *item = WMGetListItem(panel->styleL, i);
-				FontStyle *style = (FontStyle *) item->clientData;
-
-				distance = ((abs(style->weight - weight) << 16) +
-					    (abs(style->slant - slant) << 8) + (abs(style->width - width)));
-
-				if (i == 0 || distance < closest) {
-					closest = distance;
-					found = i;
-					if (distance == 0) {
-						break;	/* perfect match */
-					}
-				}
-			}
-			WMSelectListItem(panel->styleL, found);
-			WMSetListPosition(panel->styleL, found);
-
-			for (i = 0, found = 0, closest = 0; i < WMGetListNumberOfRows(panel->sizeL); i++) {
-				WMListItem *item = WMGetListItem(panel->sizeL, i);
-				int distance;
-
-				distance = fabs(size - atoi(item->text));
-
-				if (i == 0 || distance < closest) {
-					closest = distance;
-					found = i;
-					if (distance == 0) {
-						break;	/* perfect match */
-					}
-				}
-			}
-			WMSelectListItem(panel->sizeL, found);
-			WMSetListPosition(panel->sizeL, found);
-
-			FcPatternDestroy(pat);
+			FcPatternDestroy(preview);
 		} else
-			wwarning("Can't parse font '%s'", font);
+			wwarning(_("could not create font preview"));
 	}
-
-	panel->loading = False;
-	updateSampleFont(panel);
+	if (!font)
+		font = WMDefaultSystemFont(WMWidgetScreen(row->family));
+	WMSetButtonFont(row->family, font);
+	WMReleaseFont(font);
+	if (pattern)
+		FcPatternDestroy(pattern);
 }
 
-static WMLabel *createListLabel(WMScreen * scr, WMWidget * parent, const char *text)
+static void clearPopup(WMPopUpButton *popup)
 {
-	WMLabel *label;
-	WMColor *color;
-	WMFont *normalFont = WMDefaultSystemFont(scr);
-	WMFont *boldFont = WMBoldSystemFontOfSize(scr, WMAX(12, WMFontHeight(normalFont) * 12 / 17));
-
-	label = WMCreateLabel(parent);
-	WMSetLabelFont(label, boldFont);
-	WMSetLabelText(label, text);
-	WMSetLabelRelief(label, WRSunken);
-	WMSetLabelTextAlignment(label, WACenter);
-	color = WMDarkGrayColor(scr);
-	WMSetWidgetBackgroundColor(label, color);
-	WMReleaseColor(color);
-	color = WMWhiteColor(scr);
-	WMSetLabelTextColor(label, color);
-	WMReleaseColor(color);
-
-	WMReleaseFont(boldFont);
-	WMReleaseFont(normalFont);
-
-	return label;
+	while (WMGetPopUpButtonNumberOfItems(popup))
+		WMRemovePopUpButtonItem(popup, WMGetPopUpButtonNumberOfItems(popup) - 1);
 }
 
-static void showData(_Panel * panel)
+static void updateStyles(FontRow *row, FcPattern *pattern)
 {
-	int i;
+	FontStyle current;
+	FontFamily *family;
+	int closest = 0;
+	long long distance = 0;
+
+	clearPopup(row->style);
+	if (row->familyIndex < 0) {
+		WMSetPopUpButtonText(row->style, _("(unavailable)"));
+		WMSetPopUpButtonEnabled(row->style, False);
+		return;
+	}
+	family = &row->panel->fonts->families[row->familyIndex];
+	patternStyle(pattern, &current);
+	for (int i = 0; i < family->stylen; i++) {
+		FontStyle *style = &family->styles[i];
+		char text[1024];
+		long long d;
+		WMMenuItem *item;
+
+		if (i && compare_styles(style, &family->styles[i - 1]) == 0)
+			continue;
+		styleName(style, text);
+		item = WMAddPopUpButtonItem(row->style, text);
+		WMSetMenuItemRepresentedObject(item, style);
+		d = llabs((long long)style->weight - current.weight) * 65536 +
+		    llabs((long long)style->slant - current.slant) * 256 +
+		    llabs((long long)style->width - current.width);
+		if (WMGetPopUpButtonNumberOfItems(row->style) == 1 || d < distance) {
+			closest = WMGetPopUpButtonNumberOfItems(row->style) - 1;
+			distance = d;
+		}
+	}
+	WMSetPopUpButtonEnabled(row->style, family->stylen > 0);
+	if (family->stylen)
+		WMSetPopUpButtonSelectedItem(row->style, closest);
+}
+
+static void updateSizes(FontRow *row, FcPattern *pattern)
+{
+	double size = effectivePixels(pattern);
+	int selected = -1;
+
+	clearPopup(row->size);
+	for (int i = 0; standardSizes[i]; i++) {
+		WMAddPopUpButtonItem(row->size, standardSizes[i]);
+		if (size == atoi(standardSizes[i]))
+			selected = i;
+	}
+	if (selected < 0) {
+		char text[64];
+
+		snprintf(text, sizeof(text), "%.12g", size);
+		WMAddPopUpButtonItem(row->size, text);
+		selected = WMGetPopUpButtonNumberOfItems(row->size) - 1;
+	}
+	WMSetPopUpButtonSelectedItem(row->size, selected);
+}
+
+static void syncRow(FontRow *row)
+{
+	FcPattern *pattern = rowPattern(row);
+	char *name = NULL;
+
+	row->familyIndex = -1;
+	if (!pattern)
+		return;
+	if (FcPatternGetString(pattern, FC_FAMILY, 0, (FcChar8 **)&name) == FcResultMatch) {
+		for (int i = 0; i < row->panel->fonts->familyn; i++) {
+			const char *family = row->panel->fonts->families[i].name;
+			Bool sansAlias = (strcasecmp(name, "sans") == 0 || strcasecmp(name, "sans-serif") == 0) &&
+					 strcasecmp(family, "sans serif") == 0;
+
+			if (strcasecmp(family, name) == 0 || sansAlias) {
+				row->familyIndex = i;
+				break;
+			}
+		}
+	}
+	updateStyles(row, pattern);
+	updateSizes(row, pattern);
+	updateFamilyButton(row);
+	FcPatternDestroy(pattern);
+}
+
+static void selectedStyleOrSize(WMWidget *widget, void *data)
+{
+	FontRow *row = data;
+	FcPattern *pattern = rowPattern(row);
+	int index;
+
+	if (!pattern)
+		return;
+	if (widget == row->style) {
+		WMMenuItem *item;
+		FontStyle *style;
+
+		index = WMGetPopUpButtonSelectedItem(row->style);
+		item = index >= 0 ? WMGetPopUpButtonMenuItem(row->style, index) : NULL;
+		style = item ? WMGetMenuItemRepresentedObject(item) : NULL;
+		if (style)
+			setPatternStyle(pattern, style);
+	} else {
+		const char *size;
+
+		index = WMGetPopUpButtonSelectedItem(row->size);
+		size = WMGetPopUpButtonItem(row->size, index);
+		if (size) {
+			FcPatternDel(pattern, FC_PIXEL_SIZE);
+			FcPatternAddDouble(pattern, FC_PIXEL_SIZE, strtod(size, NULL));
+		}
+	}
+	if (!savePattern(row, pattern)) {
+		FcPatternDestroy(pattern);
+		syncRow(row);
+		return;
+	}
+	FcPatternDestroy(pattern);
+	updateFamilyButton(row);
+}
+
+static void selectFamily(FontRow *row, int index)
+{
+	FcPattern *pattern;
 	WMMenuItem *item;
-	WMScreen *scr;
+	FontStyle *style;
+	int selected;
 
-	scr = WMWidgetScreen(panel->parent);
+	if (index < 0 || index >= row->panel->fonts->familyn || index == row->familyIndex)
+		return;
+	pattern = rowPattern(row);
+	if (!pattern)
+		return;
+	row->familyIndex = index;
+	FcPatternDel(pattern, FC_FAMILY);
+	FcPatternAddString(pattern, FC_FAMILY, (FcChar8 *)row->panel->fonts->families[index].name);
+	updateStyles(row, pattern);
+	selected = WMGetPopUpButtonSelectedItem(row->style);
+	item = selected >= 0 ? WMGetPopUpButtonMenuItem(row->style, selected) : NULL;
+	style = item ? WMGetMenuItemRepresentedObject(item) : NULL;
+	if (style)
+		setPatternStyle(pattern, style);
+	if (!savePattern(row, pattern)) {
+		FcPatternDestroy(pattern);
+		syncRow(row);
+		return;
+	}
+	FcPatternDestroy(pattern);
+	updateFamilyButton(row);
+}
 
-	for (i = 0; i < WMGetPopUpButtonNumberOfItems(panel->optionP); i++) {
-		char *ofont, *font;
+static void drawFamily(WMList *list, int index, Drawable drawable, char *text, int state, WMRect *rect)
+{
+	_Panel *panel = WMGetHangedData(list);
+	FontRow *row = panel->activeRow;
+	WMScreen *screen = WMWidgetScreen(list);
+	PreviewEntry *entry = NULL;
+	WMFont *font = NULL;
+	FcPattern *pattern;
+	Pixmap *cached;
+	XRectangle clip;
 
-		item = WMGetPopUpButtonMenuItem(panel->optionP, i);
+	if (!row) {
+		XFillRectangle(screen->display, drawable, WMColorGC(screen->gray),
+			       rect->pos.x, rect->pos.y, rect->size.width, rect->size.height);
+		return;
+	}
+	pattern = rowPattern(row);
+	if (pattern) {
+		entry = previewEntry(row, index, pattern, &panel->popupStyle);
+		FcPatternDestroy(pattern);
+	}
+	if (entry) {
+		font = entry->font;
+		if (entry->imageWidth != rect->size.width || entry->imageHeight != rect->size.height)
+			releasePreviewImages(screen, entry);
+		entry->imageWidth = rect->size.width;
+		entry->imageHeight = rect->size.height;
+		cached = state & WLDSSelected ? &entry->selected : &entry->normal;
+		if (*cached) {
+			XCopyArea(screen->display, *cached, drawable, screen->copyGC, 0, 0,
+				  entry->imageWidth, entry->imageHeight, rect->pos.x, rect->pos.y);
+			return;
+		}
+		*cached = XCreatePixmap(screen->display, screen->rootWin,
+					entry->imageWidth, entry->imageHeight, screen->depth);
+	} else {
+		cached = NULL;
+	}
+	if (!font)
+		font = screen->normalFont;
+	XFillRectangle(screen->display, cached ? *cached : drawable,
+		       WMColorGC((state & WLDSSelected) ? screen->white : screen->gray),
+		       cached ? 0 : rect->pos.x, cached ? 0 : rect->pos.y,
+		       rect->size.width, rect->size.height);
+	clip.x = (cached ? 0 : rect->pos.x) + 4;
+	clip.y = cached ? 0 : rect->pos.y;
+	clip.width = rect->size.width > 4 ? rect->size.width - 4 : 0;
+	clip.height = rect->size.height;
+	if (!clip.width) {
+		if (cached)
+			XCopyArea(screen->display, *cached, drawable, screen->copyGC, 0, 0,
+				  rect->size.width, rect->size.height, rect->pos.x, rect->pos.y);
+		return;
+	}
+	XftDrawChange(screen->xftdraw, cached ? *cached : drawable);
+	XftDrawSetClipRectangles(screen->xftdraw, 0, 0, &clip, 1);
+	WMDrawString(screen, cached ? *cached : drawable, screen->black, font, clip.x,
+		     clip.y + ((int)rect->size.height - (int)WMFontHeight(font)) / 2,
+		     text, strlen(text));
+	XftDrawSetClip(screen->xftdraw, NULL);
+	if (cached)
+		XCopyArea(screen->display, *cached, drawable, screen->copyGC, 0, 0,
+			  rect->size.width, rect->size.height, rect->pos.x, rect->pos.y);
+}
 
-		ofont = WMGetMenuItemRepresentedObject(item);
-		if (ofont)
-			wfree(ofont);
+static void closeFamilyPopup(_Panel *panel)
+{
+	FontRow *row = panel->activeRow;
+	Display *display;
+
+	if (!row)
+		return;
+	display = WMScreenDisplay(WMWidgetScreen(panel->box));
+	panel->activeRow = NULL;
+	panel->pressed = NULL;
+	if (panel->pointerGrabbed)
+		XUngrabPointer(display, CurrentTime);
+	if (panel->keyboardGrabbed)
+		XUngrabKeyboard(display, CurrentTime);
+	panel->pointerGrabbed = panel->keyboardGrabbed = False;
+	W_UnmapView(panel->popup.view);
+	WMSetFocusToWidget(row->family);
+}
+
+static void familyListEvents(XEvent *event, void *data)
+{
+	_Panel *panel = data;
+
+	if (!panel->activeRow)
+		return;
+	if (event->type == KeyPress) {
+		KeySym key = XLookupKeysym(&event->xkey, 0);
+
+		if ((key == XK_Tab || key == XK_ISO_Left_Tab) && !(event->xkey.state & ControlMask)) {
+			FontRow *row = panel->activeRow;
+			int selected = WMGetListSelectedItemRow(panel->familyList);
+			Bool reverse = key == XK_ISO_Left_Tab || (event->xkey.state & ShiftMask);
+
+			closeFamilyPopup(panel);
+			if (selected >= 0 && selected != row->familyIndex)
+				selectFamily(row, selected);
+			W_MoveFocus(WMWidgetView(row->family), reverse);
+		}
+	} else if (event->type == ButtonPress && event->xbutton.button == Button1) {
+		panel->pressed = panel->familyList;
+	} else if (event->type == ButtonRelease && event->xbutton.button == Button1) {
+		FontRow *row = panel->activeRow;
+		int selected = WMGetListSelectedItemRow(panel->familyList);
+		int x = event->xbutton.x, y = event->xbutton.y;
+
+		panel->pressed = NULL;
+		if (x > WMGetScrollerWidth(WMGetListScroller(panel->familyList)) &&
+		    x < WMWidgetWidth(panel->familyList) && y >= 2 &&
+		    y < WMWidgetHeight(panel->familyList) && selected >= 0 &&
+		    WMGetListPosition(panel->familyList) + (y - 2) / WMGetListItemHeight(panel->familyList) <
+		    WMGetListNumberOfRows(panel->familyList)) {
+			closeFamilyPopup(panel);
+			selectFamily(row, selected);
+		}
+	}
+}
+
+static void familyScrollerEvents(XEvent *event, void *data)
+{
+	_Panel *panel = data;
+
+	if (event->type == ButtonPress && event->xbutton.button == Button1)
+		panel->pressed = WMGetListScroller(panel->familyList);
+	else if (event->type == ButtonRelease && event->xbutton.button == Button1)
+		panel->pressed = NULL;
+}
+
+static void familyPopupEvents(XEvent *event, void *data)
+{
+	_Panel *panel = data;
+
+	if (!panel->activeRow)
+		return;
+	if (event->type == ButtonPress || event->type == ButtonRelease) {
+		if (event->type == ButtonRelease && panel->pressed) {
+			XEvent release = *event;
+
+			release.xbutton.window = W_VIEW(panel->pressed)->window;
+			release.xbutton.x = release.xbutton.y = -10;
+			WMHandleEvent(&release);
+		}
+		closeFamilyPopup(panel);
+	} else if (event->type == KeyPress) {
+		KeySym key = XLookupKeysym(&event->xkey, 0);
+
+		if (key == XK_Escape) {
+			closeFamilyPopup(panel);
+		} else if (key == XK_Return || key == XK_KP_Enter) {
+			FontRow *row = panel->activeRow;
+			int selected = WMGetListSelectedItemRow(panel->familyList);
+
+			closeFamilyPopup(panel);
+			if (selected >= 0)
+				selectFamily(row, selected);
+		} else {
+			XEvent forwarded = *event;
+
+			if (W_FocusedViewOfToplevel(panel->popup.view) == WMWidgetView(panel->familyList))
+				return;
+			WMSetFocusToWidget(panel->familyList);
+			forwarded.xkey.window = W_VIEW(panel->familyList)->window;
+			WMHandleEvent(&forwarded);
+		}
+	}
+}
+
+static void openFamilyPopup(WMWidget *widget, void *data)
+{
+	FontRow *row = data;
+	_Panel *panel = row->panel;
+	WMScreen *screen = WMWidgetScreen(widget);
+	Display *display = WMScreenDisplay(screen);
+	Window child;
+	int x, y, width, height, itemHeight;
+	FcPattern *pattern;
+
+	if (panel->activeRow)
+		closeFamilyPopup(panel);
+	pattern = rowPattern(row);
+	if (!pattern)
+		return;
+	patternStyle(pattern, &panel->popupStyle);
+	FcPatternDestroy(pattern);
+	if (!panel->popup.view->flags.realized)
+		W_RealizeView(panel->popup.view);
+	itemHeight = WMGetListItemHeight(panel->familyList);
+	width = WMIN(WMScreenWidth(screen), WMAX((int)WMWidgetWidth(widget), 250));
+	height = WMIN(WMScreenHeight(screen), itemHeight * 12 + 4);
+	XTranslateCoordinates(display, W_VIEW(widget)->window, screen->rootWin, 0, 0, &x, &y, &child);
+	x = WMAX(0, WMIN(x, (int)WMScreenWidth(screen) - width));
+	if (y + (int)WMWidgetHeight(widget) + height <= WMScreenHeight(screen))
+		y += WMWidgetHeight(widget);
+	else
+		y = WMAX(0, y - height);
+	W_MoveView(panel->popup.view, x, y);
+	W_ResizeView(panel->popup.view, width, height);
+	WMResizeWidget(panel->familyList, width, height);
+	panel->activeRow = row;
+	WMSelectListItem(panel->familyList, row->familyIndex);
+	if (row->familyIndex >= 0)
+		WMSetListPosition(panel->familyList, row->familyIndex);
+	WMMapWidget(panel->familyList);
+	W_MapView(panel->popup.view);
+	XRaiseWindow(display, panel->popup.view->window);
+	WMSetFocusToWidget(panel->familyList);
+	if (XGrabPointer(display, panel->popup.view->window, True,
+			 ButtonPressMask | ButtonReleaseMask, GrabModeAsync, GrabModeAsync,
+			 None, None, CurrentTime) != GrabSuccess) {
+		wwarning(_("could not grab pointer for font selection"));
+		closeFamilyPopup(panel);
+		return;
+	}
+	panel->pointerGrabbed = True;
+	if (XGrabKeyboard(display, panel->popup.view->window, False,
+			  GrabModeAsync, GrabModeAsync, CurrentTime) != GrabSuccess) {
+		wwarning(_("could not grab keyboard for font selection"));
+		closeFamilyPopup(panel);
+	} else {
+		panel->keyboardGrabbed = True;
+	}
+}
+
+static void createFamilyPopup(_Panel *panel, int itemHeight)
+{
+	WMScreen *screen = WMWidgetScreen(panel->box);
+
+	panel->popup.view = W_CreateUnmanagedTopView(screen);
+	W_ResizeView(panel->popup.view, 1, 1);
+	panel->familyList = WMCreateList((WMWidget *)&panel->popup);
+	WMSetListAllowEmptySelection(panel->familyList, True);
+	WMSetListUserDrawItemHeight(panel->familyList, itemHeight);
+	WMSetListUserDrawProc(panel->familyList, drawFamily);
+	WMHangData(panel->familyList, panel);
+	for (int i = 0; i < panel->fonts->familyn; i++)
+		WMAddListItem(panel->familyList, panel->fonts->families[i].name);
+	WMCreateEventHandler(panel->popup.view, ButtonPressMask | ButtonReleaseMask | KeyPressMask,
+			     familyPopupEvents, panel);
+	WMCreateEventHandler(WMWidgetView(panel->familyList), ButtonPressMask | ButtonReleaseMask | KeyPressMask,
+			     familyListEvents, panel);
+	WMCreateEventHandler(WMWidgetView(WMGetListScroller(panel->familyList)),
+			     ButtonPressMask | ButtonReleaseMask, familyScrollerEvents, panel);
+}
+
+static void showData(_Panel *panel)
+{
+	WMScreen *screen = WMWidgetScreen(panel->parent);
+
+	for (int i = 0; i < FONT_OPTION_COUNT; i++) {
+		FontRow *row = &panel->rows[i];
+		char *name;
 
 		if (strcmp(fontOptions[i].option, "SystemFont") == 0 ||
 		    strcmp(fontOptions[i].option, "BoldSystemFont") == 0) {
-			WMFont *system = strcmp(fontOptions[i].option, "SystemFont") == 0 ?
-				WMDefaultSystemFont(scr) : WMDefaultBoldSystemFont(scr);
+			WMFont *font = i == 6 ? WMDefaultSystemFont(screen) : WMDefaultBoldSystemFont(screen);
 
-			font = wstrdup(WMGetFontName(system));
-			WMReleaseFont(system);
+			name = wstrdup(WMGetFontName(font));
+			WMReleaseFont(font);
 		} else {
-			font = GetStringForKey(fontOptions[i].option);
-			if (font)
-				font = wstrdup(font);
+			name = GetStringForKey(fontOptions[i].option);
+			name = name ? wstrdup(name) : NULL;
 		}
-		WMSetMenuItemRepresentedObject(item, font);
+		wfree(row->name);
+		row->name = name;
+		syncRow(row);
 	}
-
-	WMSetPopUpButtonSelectedItem(panel->optionP, 0);
-	selectedOption(panel->optionP, panel);
 }
 
-static void storeData(_Panel * panel)
+static void storeData(_Panel *panel)
 {
-	int i;
-	WMMenuItem *item;
-	for (i = 0; i < WMGetPopUpButtonNumberOfItems(panel->optionP); i++) {
-		char *font;
+	for (int i = 0; i < FONT_OPTION_COUNT; i++) {
+		char *name = panel->rows[i].name;
 
-		item = WMGetPopUpButtonMenuItem(panel->optionP, i);
+		if (!name || !*name)
+			continue;
+		if (strcmp(fontOptions[i].option, "SystemFont") == 0 ||
+		    strcmp(fontOptions[i].option, "BoldSystemFont") == 0) {
+			char *path = wdefaultspathfordomain("WMGLOBAL");
+			WMUserDefaults *defaults = WMGetDefaultsFromPath(path);
 
-		font = WMGetMenuItemRepresentedObject(item);
-		if (font && *font) {
-			if (strcmp(fontOptions[i].option, "SystemFont") == 0 ||
-			    strcmp(fontOptions[i].option, "BoldSystemFont") == 0) {
-				char *path;
-				WMUserDefaults *defaults;
-
-				path = wdefaultspathfordomain("WMGLOBAL");
-				defaults = WMGetDefaultsFromPath(path);
-				wfree(path);
-				WMSetUDStringForKey(defaults,
-						    font,
-						    fontOptions[i].option);
-				WMSaveUserDefaults(defaults);
-			} else {
-				SetStringForKey(font, fontOptions[i].option);
-			}
+			wfree(path);
+			WMSetUDStringForKey(defaults, name, fontOptions[i].option);
+			WMSaveUserDefaults(defaults);
+		} else {
+			SetStringForKey(name, fontOptions[i].option);
 		}
 	}
 }
 
-static void createPanel(Panel * p)
+static void createPanel(Panel *p)
 {
-	_Panel *panel = (_Panel *) p;
-	WMScreen *scr = WMWidgetScreen(panel->parent);
-	WMFont *font = WMDefaultSystemFont(scr);
-	WMLabel *label;
-	WMBox *row, *column;
-	WMSize size;
-	int widths[3] = { 0, 0, 0 };
-	int rowHeight = WMFontHeight(font) + 4;
-	WMList *lists[3];
-	const char *titles[] = { _("Family"), _("Style"), _("Size") };
-	int i;
+	_Panel *panel = (_Panel *)p;
+	WMScreen *screen = WMWidgetScreen(panel->parent);
+	WMFont *font = WMDefaultSystemFont(screen);
+	WMBox *columns[4], *table;
+	const char *titles[] = { "", _("Family"), _("Style"), _("Size") };
+	int widths[4], rowHeight, headerHeight;
 
 	lookup_available_fonts(panel);
-
 	panel->box = WPrefsCreatePanelBox(panel->parent);
-	panel->optionP = WMCreatePopUpButton(panel->box);
-	for (i = 0; i < wlengthof(fontOptions); i++)
-		WMAddPopUpButtonItem(panel->optionP, _(fontOptions[i].label));
-	WMSetPopUpButtonAction(panel->optionP, selectedOption, panel);
-	WMPackBoxSubview(panel->box, panel->optionP, WMGetPopUpButtonPreferredSize(panel->optionP), False, 10);
+	panel->previewSize = WMAX(24, WMFontHeight(font) * 3 / 4);
+	rowHeight = WMAX(WMFontHeight(font) + 12, panel->previewSize * 3 / 2 + 8);
+	headerHeight = WMFontHeight(font) + 8;
+	widths[0] = 0;
+	for (int i = 0; i < FONT_OPTION_COUNT; i++)
+		widths[0] = WMAX(widths[0], WMWidthOfString(font, _(fontOptions[i].label),
+							    strlen(_(fontOptions[i].label))) + 8);
+	widths[1] = WMWidthOfString(font, "ABCDEFGHIJKLMNOPQRST", 20) + 30;
+	widths[2] = WMWidthOfString(font, "ABCDEFGHIJKLMN", 14) + 30;
+	widths[3] = WMWidthOfString(font, "000000", 6) + 30;
 
-	row = WMCreateBox(panel->box);
-	WMSetBoxHorizontal(row, True);
-	label = WMCreateLabel(row);
-	WMSetLabelText(label, _("Sample Text"));
-	WMSetLabelTextAlignment(label, WARight);
-	WPrefsPackLabel(row, label, 10);
-	panel->sampleT = WMCreateTextField(row);
-	WMSetTextFieldText(panel->sampleT, SAMPLE_TEXT);
-	{
-		WMFont *largest = WMSystemFontOfSize(scr, 72);
+	table = WMCreateBox(panel->box);
+	WMSetBoxHorizontal(table, True);
+	for (int col = 0; col < 4; col++) {
+		WMLabel *header;
 
-		size = WMGetTextFieldPreferredSize(panel->sampleT, 26);
-		size.height = WMAX(size.height, WMFontHeight(largest) + 8);
-		WMReleaseFont(largest);
-		for (i = 0; i < wlengthof(fontOptions); i++) {
-			char *name = GetStringForKey(fontOptions[i].option);
-			WMFont *preview = name ? WMCreateFont(scr, name) : NULL;
-
-			if (preview) {
-				size.height = WMAX(size.height, WMFontHeight(preview) + 8);
-				WMReleaseFont(preview);
-			}
-		}
-		WMPackBoxSubview(row, panel->sampleT, size, True, 0);
+		columns[col] = WMCreateBox(table);
+		header = WMCreateLabel(columns[col]);
+		WMSetLabelText(header, titles[col]);
+		WMSetLabelTextAlignment(header, col ? WACenter : WALeft);
+		WMPackBoxSubview(columns[col], header, wmksize(widths[col], headerHeight), False, 4);
 	}
-	WMPackBoxSubview(panel->box, row, WMGetBoxMinimumSize(row), False, 10);
-	WMMapSubwidgets(row);
+	for (int i = 0; i < FONT_OPTION_COUNT; i++) {
+		FontRow *row = &panel->rows[i];
+		WMLabel *label = WMCreateLabel(columns[0]);
 
-	row = WMCreateBox(panel->box);
-	WMSetBoxHorizontal(row, True);
-	for (i = 0; i < 3; i++) {
-		column = WMCreateBox(row);
-		label = createListLabel(scr, column, titles[i]);
-		WPrefsPackLabel(column, label, 2);
-		lists[i] = WMCreateList(column);
-		WMSetListUserDrawItemHeight(lists[i], rowHeight);
-		widths[i] = WMGetLabelPreferredSize(label).width;
-		for (int f = 0; f < panel->fonts->familyn; f++) {
-			FontFamily *family = panel->fonts->families + f;
+		row->panel = panel;
+		row->familyIndex = -1;
+		WMSetLabelText(label, _(fontOptions[i].label));
+		WMPackBoxSubview(columns[0], label, wmksize(widths[0], rowHeight), False, 4);
 
-			if (i == 0) {
-				WMListItem *item = WMAddListItem(lists[i], family->name);
+		row->family = WMCreateButton(columns[1], WBTMomentaryPush);
+		WMSetButtonTextAlignment(row->family, WALeft);
+		WMSetButtonImage(row->family, screen->popUpIndicator);
+		WMSetButtonImagePosition(row->family, WIPRight);
+		WMSetButtonAction(row->family, openFamilyPopup, row);
+		WMPackBoxSubview(columns[1], row->family, wmksize(widths[1], rowHeight), False, 4);
 
-				item->clientData = family;
-				widths[i] = WMAX(widths[i], WMWidthOfString(font, family->name, strlen(family->name)));
-			} else if (i == 1) {
-				for (int s = 0; s < family->stylen; s++) {
-					char text[1024];
+		row->style = WMCreatePopUpButton(columns[2]);
+		WMSetPopUpButtonAction(row->style, selectedStyleOrSize, row);
+		WMPackBoxSubview(columns[2], row->style, wmksize(widths[2], rowHeight), False, 4);
 
-					styleName(family->styles + s, text);
-					widths[i] = WMAX(widths[i], WMWidthOfString(font, text, strlen(text)));
-				}
-			}
-		}
-		if (i == 2)
-			for (int s = 0; standardSizes[s]; s++) {
-				WMAddListItem(lists[i], standardSizes[s]);
-				widths[i] = WMAX(widths[i], WMWidthOfString(font, standardSizes[s], strlen(standardSizes[s])));
-			}
-		WMPackBoxSubview(column, lists[i],
-				 wmksize(widths[i] + WMGetScrollerWidth(WMGetListScroller(lists[i])) + 10,
-					 rowHeight * 10 + 4), True, 0);
-		WMPackBoxSubview(row, column, WMGetBoxMinimumSize(column), i != 2, i == 2 ? 0 : 10);
-		WMMapSubwidgets(column);
+		row->size = WMCreatePopUpButton(columns[3]);
+		WMSetPopUpButtonAction(row->size, selectedStyleOrSize, row);
+		WMPackBoxSubview(columns[3], row->size, wmksize(widths[3], rowHeight), False, 4);
 	}
-	panel->familyL = lists[0];
-	panel->styleL = lists[1];
-	panel->sizeL = lists[2];
-	WMSetListAction(panel->familyL, selectedFamily, panel);
-	WMSetListAction(panel->styleL, selected, panel);
-	WMSetListAction(panel->sizeL, selected, panel);
-	WMPackBoxSubview(panel->box, row, WMGetBoxMinimumSize(row), True, 0);
-	WMMapSubwidgets(row);
+	for (int col = 0; col < 4; col++) {
+		WMPackBoxSubview(table, columns[col], WMGetBoxMinimumSize(columns[col]), col == 1, col < 3 ? 8 : 0);
+		WMMapSubwidgets(columns[col]);
+	}
+	WMPackBoxSubview(panel->box, table, WMGetBoxMinimumSize(table), False, 0);
+	WMMapSubwidgets(table);
 	WMMapSubwidgets(panel->box);
+	createFamilyPopup(panel, rowHeight);
 	WMRealizeWidget(panel->box);
 	showData(panel);
 	WMReleaseFont(font);
+}
+
+static void hidePanel(Panel *p)
+{
+	closeFamilyPopup((_Panel *)p);
 }
 
 static void prepareForClose(Panel *p)
 {
 	_Panel *panel = (_Panel *)p;
 
-	for (int i = 0; i < wlengthof(fontOptions); i++) {
-		WMMenuItem *item = WMGetPopUpButtonMenuItem(panel->optionP, i);
-		char *name = WMGetMenuItemRepresentedObject(item);
-
-		if (name)
-			wfree(name);
-		WMSetMenuItemRepresentedObject(item, NULL);
-	}
+	closeFamilyPopup(panel);
+	W_DestroyView(panel->popup.view);
+	for (int i = 0; i < FONT_OPTION_COUNT; i++)
+		wfree(panel->rows[i].name);
+	for (int i = 0; i < PREVIEW_CACHE_SIZE; i++)
+		if (panel->previewCache[i].font) {
+			releasePreviewImages(WMWidgetScreen(panel->box), &panel->previewCache[i]);
+			WMReleaseFont(panel->previewCache[i].font);
+		}
 	for (int i = 0; i < panel->fonts->familyn; i++) {
 		wfree(panel->fonts->families[i].name);
 		wfree(panel->fonts->families[i].styles);
@@ -767,22 +1097,16 @@ static void prepareForClose(Panel *p)
 
 Panel *InitFontSimple(WMWidget *parent)
 {
-	_Panel *panel;
-
-	panel = wmalloc(sizeof(_Panel));
+	_Panel *panel = wmalloc(sizeof(_Panel));
 
 	panel->sectionName = _("Font Configuration");
-
 	panel->description = _("Configure fonts for Window Maker titlebars, menus etc.");
-
 	panel->parent = parent;
-
 	panel->callbacks.createWidgets = createPanel;
 	panel->callbacks.updateDomain = storeData;
+	panel->callbacks.hidePanel = hidePanel;
 	panel->callbacks.prepareForClose = prepareForClose;
 	panel->callbacks.automaticLayout = True;
-
 	AddSection(panel, ICON_FILE);
-
 	return panel;
 }

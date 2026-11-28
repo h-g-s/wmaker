@@ -85,7 +85,7 @@ AM_CFLAGS = @PANGO_CFLAGS@
 AM_CPPFLAGS = -DRESOURCE_PATH=\"$(wpdatadir)\" -DWMAKER_RESOURCE_PATH=\"$(pkgdatadir)\" \
 	 -DMONITOR_EDITOR_PATH=\"$(bindir)/wmmonitors\" \
 	 -I$(top_builddir)/wrlib -I$(top_srcdir)/WINGs -I$(top_builddir)/WINGs \
-	 @HEADER_SEARCH_PATH@
+	 @XFT_CFLAGS@ @HEADER_SEARCH_PATH@
 
 WPrefs_DEPENDENCIES = $(top_builddir)/WINGs/libWINGs.la
 
@@ -96,6 +96,7 @@ WPrefs_LDADD = \
 	@XLFLAGS@ @XLIBS@ \
 	@LIBM@ \
 	@FCLIBS@ \
+	@XFT_LIBS@ \
 	@INTLIBS@
 
 wmwallpaper_SOURCES = wmwallpaper.c WallpaperChooser.c WallpaperChooser.h PanelLayout.c PanelLayout.h
