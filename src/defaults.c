@@ -64,6 +64,8 @@
 #include "winmenu.h"
 #include "rootmenu.h"
 #include "startup.h"
+#include "winpreview.h"
+#include "preview_config.h"
 
 typedef struct _WDefaultEntry  WDefaultEntry;
 typedef int (WDECallbackConvert) (WScreen *scr, WDefaultEntry *entry, WMPropList *plvalue, void *addr, void **tdata);
@@ -160,6 +162,7 @@ static WDECallbackUpdate setClipTitleColor;
 static WDECallbackUpdate setMenuStyle;
 static WDECallbackUpdate setSwPOptions;
 static WDECallbackUpdate updateUsableArea;
+static WDECallbackUpdate updateIconPreviewSize;
 
 static WDECallbackUpdate setModifierKeyLabels;
 static WDECallbackUpdate setModifierShortKeyLabels;
@@ -515,8 +518,6 @@ WDefaultEntry optionList[] = {
 	    &wPreferences.window_balloon, getBool, NULL, NULL, NULL},
 	{"MiniwindowTitleBalloons", "NO", NULL,
 	    &wPreferences.miniwin_title_balloon, getBool, NULL, NULL, NULL},
-	{"MiniwindowPreviewBalloons", "NO", NULL,
-	    &wPreferences.miniwin_preview_balloon, getBool, NULL, NULL, NULL},
 	{"AppIconBalloons", "NO", NULL,
 	    &wPreferences.appicon_balloon, getBool, NULL, NULL, NULL},
 	{"HelpBalloons", "NO", NULL,
@@ -535,8 +536,8 @@ WDefaultEntry optionList[] = {
 	    &wPreferences.strict_windoze_cycle, getBool, NULL, NULL, NULL},
 	{"SwitchPanelOnlyOpen",	"NO",	NULL,
 	    &wPreferences.panel_only_open, getBool, NULL, NULL, NULL},
-	{"MiniPreviewSize", "128", NULL,
-	    &wPreferences.minipreview_size, getInt, NULL, NULL, NULL},
+	{"IconPreviewSize", "240", NULL,
+	    &wPreferences.icon_preview_size, getInt, updateIconPreviewSize, NULL, NULL},
 	{"IgnoreGtkHints", "NO", NULL,
 	    &wPreferences.ignore_gtk_decoration_hints, getBool, NULL, NULL, NULL},
 	{"KeepDockOnPrimaryHead", "NO", NULL,
@@ -3764,6 +3765,22 @@ static int updateUsableArea(WScreen * scr, WDefaultEntry * entry, void *bar, voi
 
 	wScreenUpdateUsableArea(scr);
 
+	return 0;
+}
+
+static int updateIconPreviewSize(WScreen *scr, WDefaultEntry *entry, void *tdata, void *foo)
+{
+	int size = *(int *)tdata;
+
+	(void)scr;
+	(void)foo;
+	if (size != 0 && (size < ICON_PREVIEW_MIN_SIZE || size > ICON_PREVIEW_MAX_SIZE)) {
+		int clamped = WMAX(ICON_PREVIEW_MIN_SIZE, WMIN(size, ICON_PREVIEW_MAX_SIZE));
+
+		wwarning(_("value %d for option %s is out of range; using %d"), size, entry->key, clamped);
+		wPreferences.icon_preview_size = clamped;
+	}
+	wWinPreviewHide();
 	return 0;
 }
 

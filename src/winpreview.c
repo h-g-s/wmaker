@@ -128,7 +128,8 @@ static void refreshVisibleSnapshots(WScreen *scr, WWindow **list, int count)
 static void liveSize(WWindow *wwin, int *w, int *h)
 {
 	int cw = WMAX(1, (int) wwin->client.width), ch = WMAX(1, (int) wwin->client.height);
-	double f = WMIN(1.0, WMIN((double) SNAPSHOT_MAX_WIDTH / cw, (double) SNAPSHOT_MAX_HEIGHT / ch));
+	int max_width = wPreferences.icon_preview_size;
+	double f = WMIN(1.0, WMIN((double) max_width / cw, (double) (max_width * 3 / 4) / ch));
 
 	*w = WMAX(1, (int) (cw * f + 0.5));
 	*h = WMAX(1, (int) (ch * f + 0.5));
@@ -151,8 +152,19 @@ static RImage *imageForWindow(WWindow *wwin, WAppIcon *aicon)
 {
 	RImage *src = NULL;
 
-	if (wwin->snapshot)
-		return wSnapshotScaleToFit(wwin->snapshot, SNAPSHOT_MAX_WIDTH, SNAPSHOT_MAX_HEIGHT);
+	if (wwin->snapshot) {
+		int w, h;
+
+		liveSize(wwin, &w, &h);
+		if (wPreferences.icon_preview_size > SNAPSHOT_MAX_WIDTH) {
+			double f = WMIN((double)w / wwin->snapshot->width, (double)h / wwin->snapshot->height);
+
+			return wSnapshotScale(wwin->snapshot, WMAX(1, (int)(wwin->snapshot->width * f + 0.5)),
+					      WMAX(1, (int)(wwin->snapshot->height * f + 0.5)));
+		}
+		return wSnapshotScaleToFit(wwin->snapshot, wPreferences.icon_preview_size,
+					   wPreferences.icon_preview_size * 3 / 4);
+	}
 
 	if (wwin->net_icon_image)
 		src = wwin->net_icon_image;
@@ -565,7 +577,7 @@ Bool wWinPreviewEnterNotify(WScreen *scr, WObjDescriptor *desc, XEvent *event)
 		}
 	}
 
-	if (icon_win != None && win == icon_win
+	if (wPreferences.icon_preview_size > 0 && icon_win != None && win == icon_win
 	    && collectWindows(scr, leader, single, NULL, 1) > 0) {
 		cancelHide();
 		ensureWindow(scr);

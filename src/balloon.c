@@ -60,7 +60,6 @@ typedef struct _WBalloon {
 	WMHandlerID timer;
 
 	Pixmap contents;
-	Pixmap mini_preview;
 
 	char mapped;
 	char ignoreTimer;
@@ -370,78 +369,6 @@ static void showText(WScreen *scr, int x, int y, int h, int w, const char *text)
 }
 #endif				/* !SHAPED_BALLOON */
 
-static void show_minipreview(WScreen *scr, int x, int y, const char *title, Pixmap mini_preview)
-{
-	Pixmap pixmap;
-	WMFont *font = scr->info_text_font;
-	int width, height;
-	int titleHeight;
-	char *shortenTitle;
-
-	if (scr->balloon->contents)
-		XFreePixmap(dpy, scr->balloon->contents);
-
-	width  = wPreferences.minipreview_size;
-	height = wPreferences.minipreview_size;
-
-	if (wPreferences.miniwin_title_balloon) {
-		shortenTitle = ShrinkString(font, title, width - MINIPREVIEW_BORDER * 2);
-		titleHeight = countLines(shortenTitle) * WMFontHeight(font) + 4;
-		height += titleHeight;
-	} else {
-		shortenTitle = NULL;
-		titleHeight = 0;
-	}
-
-	if (x < 0)
-		x = 0;
-	else if (x + width > scr->scr_width - 1)
-		x = scr->scr_width - width - 1;
-
-	if (y - height - 2 < 0) {
-		y += wPreferences.icon_size;
-		if (y < 0)
-			y = 0;
-	} else {
-		y -= height + 2;
-	}
-
-	if (scr->window_title_texture[0])
-		XSetForeground(dpy, scr->draw_gc, scr->window_title_texture[0]->any.color.pixel);
-	else
-		XSetForeground(dpy, scr->draw_gc, scr->light_pixel);
-
-	pixmap = XCreatePixmap(dpy, scr->root_win, width, height, scr->w_depth);
-	XFillRectangle(dpy, pixmap, scr->draw_gc, 0, 0, width, height);
-
-	if (shortenTitle != NULL) {
-		drawMultiLineString(scr->wmscreen, pixmap, scr->window_title_color[0], font,
-						MINIPREVIEW_BORDER, MINIPREVIEW_BORDER, shortenTitle, strlen(shortenTitle));
-		wfree(shortenTitle);
-	}
-
-	XCopyArea(dpy, mini_preview, pixmap, scr->draw_gc,
-	          0, 0, (wPreferences.minipreview_size - 1 - MINIPREVIEW_BORDER * 2),
-	          (wPreferences.minipreview_size - 1 - MINIPREVIEW_BORDER * 2),
-	          MINIPREVIEW_BORDER, MINIPREVIEW_BORDER + titleHeight);
-
-#ifdef SHAPED_BALLOON
-	XShapeCombineMask(dpy, scr->balloon->window, ShapeBounding, 0, 0, None, ShapeSet);
-#endif
-	XResizeWindow(dpy, scr->balloon->window, width, height);
-	XMoveWindow(dpy, scr->balloon->window, x, y);
-
-	XSetWindowBackgroundPixmap(dpy, scr->balloon->window, pixmap);
-
-	XClearWindow(dpy, scr->balloon->window);
-	XMapRaised(dpy, scr->balloon->window);
-
-
-	scr->balloon->contents = pixmap;
-
-	scr->balloon->mapped = 1;
-}
-
 static void showBalloon(WScreen *scr)
 {
 	int x, y;
@@ -456,11 +383,7 @@ static void showBalloon(WScreen *scr)
 		return;
 	}
 
-	if (wPreferences.miniwin_preview_balloon && scr->balloon->mini_preview != None)
-		/* used to display either the mini-preview alone or the mini-preview with the title */
-		show_minipreview(scr, x, y, scr->balloon->text, scr->balloon->mini_preview);
-	else
-		showText(scr, x, y, scr->balloon->h, w, scr->balloon->text);
+	showText(scr, x, y, scr->balloon->h, w, scr->balloon->text);
 }
 
 static void frameBalloon(WObjDescriptor *object)
@@ -491,7 +414,6 @@ static void miniwindowBalloon(WObjDescriptor *object)
 	}
 	scr->balloon->h = icon->core->height;
 	scr->balloon->text = wstrdup(icon->icon_name);
-	scr->balloon->mini_preview = icon->mini_preview;
 	scr->balloon->objectWindow = icon->core->window;
 
 	if ((scr->balloon->prevType == object->parent_type || scr->balloon->prevType == WCLASS_APPICON)
@@ -617,7 +539,6 @@ void wBalloonEnteredObject(WScreen *scr, WObjDescriptor *object)
 		wfree(scr->balloon->text);
 	scr->balloon->text = NULL;
 
-	scr->balloon->mini_preview = None;
 
 	if (!object) {
 		wBalloonHide(scr);
@@ -635,7 +556,7 @@ void wBalloonEnteredObject(WScreen *scr, WObjDescriptor *object)
 			appiconBalloon(object);
 		break;
 	case WCLASS_MINIWINDOW:
-		if (wPreferences.miniwin_title_balloon || wPreferences.miniwin_preview_balloon)
+		if (wPreferences.miniwin_title_balloon)
 			miniwindowBalloon(object);
 		break;
 	case WCLASS_APPICON:

@@ -552,9 +552,12 @@ static void renderEntry(WScreen *scr, Pixmap dest, OverviewEntry *e, unsigned lo
 		if (scaled) {
 			putImage(scr, dest, scaled, e->x, e->y);
 			/* the thumbnail is usually large enough to make the cached snapshot from */
-			if (e->fresh)
-				wSnapshotStore(e->wwin, (scaled->width >= SNAPSHOT_MAX_WIDTH
-							 || scaled->height >= SNAPSHOT_MAX_HEIGHT) ? scaled : e->image);
+			if (e->fresh) {
+				int max_width = WMAX(SNAPSHOT_MAX_WIDTH, wPreferences.icon_preview_size);
+
+				wSnapshotStore(e->wwin, (scaled->width >= max_width
+							 || scaled->height >= max_width * 3 / 4) ? scaled : e->image);
+			}
 			RReleaseImage(scaled);
 			return;
 		}

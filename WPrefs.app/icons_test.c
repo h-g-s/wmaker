@@ -107,6 +107,9 @@ static void testPanel(WMScreen *screen)
 		assert(panel->position.position == 3);
 		assert(WMGetPopUpButtonSelectedItem(panel->sizeP) == 9);
 		assert(WMGetPopUpButtonSelectedItem(panel->animP) == 2);
+		assert(WMGetSliderValue(panel->minipreview.slider) == ICON_PREVIEW_DEFAULT_SIZE);
+		SetIntegerForKey(137, "IconPreviewSize");
+		showData(panel);
 		assert(WMGetSliderValue(panel->minipreview.slider) == 137);
 		for (int j = 0; j < 8; j++) {
 			WMPerformButtonClick(panel->position.buttons[j]);
@@ -114,7 +117,7 @@ static void testPanel(WMScreen *screen)
 			assert(strcmp(GetStringForKey("IconPosition"), icon_position_dbvalue[j]) == 0);
 			checkBounds(WMWidgetView(panel->position.box));
 		}
-		assert(GetIntegerForKey("MiniPreviewSize") == 136);
+		assert(GetIntegerForKey("IconPreviewSize") == 136);
 		for (int j = 0; j < wlengthof(icon_animation); j++) {
 			WMSetPopUpButtonSelectedItem(panel->animP, j);
 			storeData(panel);
@@ -123,12 +126,13 @@ static void testPanel(WMScreen *screen)
 		WMSetSliderValue(panel->minipreview.slider, minipreview_minimum_size);
 		minipreview_slider_changed(NULL, panel);
 		storeData(panel);
-		assert(!GetBoolForKey("MiniwindowPreviewBalloons"));
+		assert(GetIntegerForKey("IconPreviewSize") == 0);
+		showData(panel);
+		assert(WMGetSliderValue(panel->minipreview.slider) == minipreview_minimum_size);
 		WMSetSliderValue(panel->minipreview.slider, 512);
 		minipreview_slider_changed(NULL, panel);
 		storeData(panel);
-		assert(GetBoolForKey("MiniwindowPreviewBalloons"));
-		assert(GetIntegerForKey("MiniPreviewSize") == 512);
+		assert(GetIntegerForKey("IconPreviewSize") == 512);
 		WMSetPopUpButtonSelectedItem(panel->sizeP, 29);
 		WMPerformButtonClick(panel->arrB);
 		WMPerformButtonClick(panel->omnB);

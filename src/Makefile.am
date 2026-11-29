@@ -63,6 +63,7 @@ wmaker_SOURCES = 	\
 	pixmap.h \
 	placement.c \
 	placement.h \
+	preview_config.h \
 	properties.c \
 	properties.h \
 	randr.c \
@@ -223,8 +224,10 @@ check-local: defaults-callbacks-static defaults-callbacks-dynamic $(check_PROGRA
 	python3 "$(srcdir)/desktop_dock_test.py" ./wmaker || test $$? -eq 77
 	python3 "$(srcdir)/command_shortcuts_test.py" ./wmaker || test $$? -eq 77
 	python3 "$(srcdir)/autostart_test.py" ./wmaker || test $$? -eq 77
+	python3 "$(srcdir)/icon_preview_test.py" ./wmaker || test $$? -eq 77
+	WM_TEST_NO_COMPOSITE=1 python3 "$(srcdir)/icon_preview_test.py" ./wmaker || test $$? -eq 77
 
-EXTRA_DIST += menu_icon_test.py desktop_dock_test.py command_shortcuts_test.py autostart_test.py
+EXTRA_DIST += menu_icon_test.py desktop_dock_test.py command_shortcuts_test.py autostart_test.py icon_preview_test.py
 
 # Check that the callback functions used to load the configuration match
 # the type of the variable where the value will be stored

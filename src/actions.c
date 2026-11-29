@@ -1523,12 +1523,11 @@ void wIconifyWindow(WWindow *wwin)
 		wwin->icon = icon_create_for_wwindow(wwin);
 		wwin->icon->mapped = 1;
 
-		/* extract the window screenshot every time, as the option can be enable anytime */
+		/* Keep a snapshot for previews and the window overview. */
 		if (wwin->client_win && wwin->flags.mapped) {
 			RImage *full = wSnapshotGrabWindow(wwin, True);
 
 			if (full) {
-				set_icon_minipreview(wwin->icon, full);
 				wSnapshotStore(wwin, full);
 				RReleaseImage(full);
 			}

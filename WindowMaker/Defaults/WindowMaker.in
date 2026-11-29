@@ -94,7 +94,6 @@
 	DontConfirmKill = NO;
 	WindowTitleBalloons = YES;
 	MiniwindowTitleBalloons = NO;
-	MiniwindowPreviewBalloons = NO;
 	AppIconBalloons = NO;
 	HelpBalloons = NO;
 	EdgeResistance = 30;
@@ -105,7 +104,7 @@
 	StrictWindozeCycle = YES;
 	SwitchPanelOnlyOpen = NO;
 	CycleWithWindowOverview = YES;
-	MiniPreviewSize = 128;
+	IconPreviewSize = 240;
 	IgnoreGtkHints = NO;
 	KeepDockOnPrimaryHead = NO;
 	HotplugMonitor = YES;

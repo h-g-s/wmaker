@@ -235,8 +235,6 @@ void wIconDestroy(WIcon *icon)
 	if (icon->pixmap)
 		XFreePixmap(dpy, icon->pixmap);
 
-	if (icon->mini_preview)
-		XFreePixmap(dpy, icon->mini_preview);
 
 	unset_icon_image(icon);
 
@@ -629,23 +627,6 @@ void set_icon_image_from_image(WIcon *icon, RImage *image)
 
 	icon->file_image = NULL;
 	icon->file_image = image;
-}
-
-void set_icon_minipreview(WIcon *icon, RImage *image)
-{
-	Pixmap tmp;
-	RImage *scaled_mini_preview;
-	WScreen *scr = icon->core->screen_ptr;
-
-	scaled_mini_preview = RSmoothScaleImage(image, wPreferences.minipreview_size - 2 * MINIPREVIEW_BORDER,
-	                                  wPreferences.minipreview_size - 2 * MINIPREVIEW_BORDER);
-
-	if (RConvertImage(scr->rcontext, scaled_mini_preview, &tmp)) {
-		if (icon->mini_preview != None)
-			XFreePixmap(dpy, icon->mini_preview);
-		icon->mini_preview = tmp;
-	}
-	RReleaseImage(scaled_mini_preview);
 }
 
 void wIconUpdate(WIcon *icon)

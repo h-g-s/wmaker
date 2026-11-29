@@ -19,6 +19,7 @@
  */
 
 #include "WPrefs.h"
+#include "../src/preview_config.h"
 #include "PanelLayout.h"
 #include "FontControls.h"
 
@@ -86,15 +87,8 @@ typedef struct _Panel {
 
 } _Panel;
 
-/*
- * Minimum size for a Mini-Preview:
- * This value is actually twice the size of the minimum icon size choosable.
- * We set the slider min to taht number minus one, because when set to this
- * value WPrefs will consider that the user wants the feature turned off.
- */
-static const int minipreview_minimum_size = 2 * 24 - 1;
-
-static const int minipreview_maximum_size = 512;	/* Arbitrary limit for the slider */
+static const int minipreview_minimum_size = ICON_PREVIEW_MIN_SIZE - 1;
+static const int minipreview_maximum_size = ICON_PREVIEW_MAX_SIZE;
 
 #define ICON_FILE	"iconprefs"
 
@@ -124,7 +118,6 @@ static void showData(_Panel * panel)
 {
 	int i;
 	char *str;
-	Bool b;
 
 	WMSetButtonSelected(panel->arrB, GetBoolForKey("AutoArrangeIcons"));
 	WMSetButtonSelected(panel->omnB, GetBoolForKey("StickyIcons"));
@@ -154,20 +147,14 @@ static void showData(_Panel * panel)
 		i = 29;
 	WMSetPopUpButtonSelectedItem(panel->sizeP, i);
 
-	/* Mini-Previews for Icons */
+	/* Window previews */
 
-	str = GetStringForKey("MiniwindowPreviewBalloons");
-	if (str != NULL) {
-		/* New names found, use them in priority */
-		b = GetBoolForKey("MiniwindowPreviewBalloons");
-		if (b) {
-			i = GetIntegerForKey("MiniPreviewSize");
-			if (i <= minipreview_minimum_size)
-				i = minipreview_minimum_size;
-		} else {
-			i = minipreview_minimum_size;
-		}
-	}
+	str = GetStringForKey("IconPreviewSize");
+	i = str ? GetIntegerForKey("IconPreviewSize") : ICON_PREVIEW_DEFAULT_SIZE;
+	if (i == 0)
+		i = minipreview_minimum_size;
+	else
+		i = WMAX(ICON_PREVIEW_MIN_SIZE, WMIN(i, minipreview_maximum_size));
 	WMSetSliderValue(panel->minipreview.slider, i);
 	minipreview_slider_changed(panel->minipreview.slider, panel);
 
@@ -232,12 +219,12 @@ static void createPanel(Panel * p)
 	WMPackBoxSubview(size.content, panel->sizeP, WMGetPopUpButtonPreferredSize(panel->sizeP), False, 0);
 	WPrefsPackGroup(row, &size, True, 12);
 
-	/***************** Mini-Previews ****************/
-	preview = WPrefsCreateGroup(row, _("Mini-Previews for Icons"));
+	/***************** Window Previews ****************/
+	preview = WPrefsCreateGroup(row, _("Window Previews"));
 	panel->minipreview.frame = preview.frame;
 
-	WMSetBalloonTextForView(_("The Mini-Preview provides a small view of the content of the\n"
-	                          "window when the mouse is placed over the icon."),
+	WMSetBalloonTextForView(_("Set the maximum width of window previews shown when hovering\n"
+	                          "over application or minimized window icons. Move left to turn off."),
 	                        WMWidgetView(panel->minipreview.frame));
 
 	sliderRow = WMCreateBox(preview.content);
@@ -334,18 +321,11 @@ static void storeData(_Panel * panel)
 
 	i = WMGetSliderValue(panel->minipreview.slider);
 	if (i <= minipreview_minimum_size) {
-		SetBoolForKey(False, "MiniwindowPreviewBalloons");
+		SetIntegerForKey(0, "IconPreviewSize");
 	} else {
-		SetBoolForKey(True, "MiniwindowPreviewBalloons");
-		if (i < minipreview_maximum_size) {
-			/*
-			 * If the value is bigger, it means it was edited by the user manually
-			 * so we keep as-is. Otherwise, we round it to a multiple of 8 like it
-			 * was done for display
-			 */
+		if (i < minipreview_maximum_size)
 			i &= ~7;
-		}
-		SetIntegerForKey(i, "MiniPreviewSize");
+		SetIntegerForKey(i, "IconPreviewSize");
 	}
 
 	SetStringForKey(icon_animation[WMGetPopUpButtonSelectedItem(panel->animP)].db_value, "IconificationStyle");

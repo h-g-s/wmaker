@@ -331,8 +331,10 @@ Bool wSnapshotRenderScaled(WWindow *wwin, Drawable dest, int x, int y, int w, in
 static RImage *grabScaled(WWindow *wwin)
 {
 	WScreen *scr = wwin->screen_ptr;
+	int max_width = WMAX(SNAPSHOT_MAX_WIDTH, wPreferences.icon_preview_size);
+	int max_height = max_width * 3 / 4;
 	int cw = WMAX(1, (int) wwin->client.width), ch = WMAX(1, (int) wwin->client.height);
-	double f = WMIN(1.0, WMIN((double) SNAPSHOT_MAX_WIDTH / cw, (double) SNAPSHOT_MAX_HEIGHT / ch));
+	double f = WMIN(1.0, WMIN((double) max_width / cw, (double) max_height / ch));
 	int w = WMAX(1, (int) (cw * f + 0.5)), h = WMAX(1, (int) (ch * f + 0.5));
 	Pixmap pixmap;
 	XImage *ximg;
@@ -439,8 +441,9 @@ RImage *wSnapshotScale(RImage *img, int w, int h)
 void wSnapshotStore(WWindow *wwin, RImage *full)
 {
 	RImage *scaled;
+	int max_width = WMAX(SNAPSHOT_MAX_WIDTH, wPreferences.icon_preview_size);
 
-	scaled = wSnapshotScaleToFit(full, SNAPSHOT_MAX_WIDTH, SNAPSHOT_MAX_HEIGHT);
+	scaled = wSnapshotScaleToFit(full, max_width, max_width * 3 / 4);
 	if (!scaled)
 		return;
 

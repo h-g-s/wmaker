@@ -22,10 +22,11 @@
 #define WMSNAPSHOT_H_
 
 #include "window.h"
+#include "preview_config.h"
 
-/* Largest size of the cached snapshot kept for each window */
-#define SNAPSHOT_MAX_WIDTH	240
-#define SNAPSHOT_MAX_HEIGHT	180
+/* Minimum cache limits; larger icon previews increase them. */
+#define SNAPSHOT_MAX_WIDTH	ICON_PREVIEW_DEFAULT_SIZE
+#define SNAPSHOT_MAX_HEIGHT	(ICON_PREVIEW_DEFAULT_SIZE * 3 / 4)
 
 /* Start keeping window contents off-screen when Composite is available */
 void wSnapshotInitScreen(WScreen *scr);
