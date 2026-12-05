@@ -587,6 +587,7 @@ typedef struct IconPanel {
 	WMHashTable *disabledCategories;
 	WIconCatalogItem *selected;
 	int selectedIndex;
+	int selectedValid;
 	int tileWidth;
 	int tileHeight;
 	int thumbSize;
@@ -598,8 +599,6 @@ typedef struct IconPanel {
 	GPtrArray *themeDirectories;
 	WMDesktopIcons *themeIcons;
 #endif
-
-	WMLabel *iconView;
 
 	WMLabel *fileLabel;
 	WMTextField *fileField;
@@ -662,32 +661,17 @@ static const char *iconResultPath(IconPanel *panel, IconResult *result)
 	return result->path;
 }
 
-static void setViewedImage(IconPanel *panel, const char *file)
+static void updateIconStatus(IconPanel *panel)
 {
-	WMPixmap *pixmap;
-	RColor color;
-	int iwidth, iheight;
+	char status[128];
 
-	color.red = 0xae;
-	color.green = 0xaa;
-	color.blue = 0xae;
-	color.alpha = 0;
-	iwidth = WMWidgetWidth(panel->iconView);
-	iheight = WMWidgetHeight(panel->iconView);
-	pixmap = WMCreateScaledBlendedPixmapFromFile(WMWidgetScreen(panel->win), file, &color, iwidth, iheight);
-
-	if (!pixmap) {
-		WMSetButtonEnabled(panel->okButton, False);
-
-		WMSetLabelText(panel->iconView, _("Could not load image file "));
-
-		WMSetLabelImage(panel->iconView, NULL);
-	} else {
-		WMSetButtonEnabled(panel->okButton, True);
-
-		WMSetLabelText(panel->iconView, NULL);
-		WMSetLabelImage(panel->iconView, pixmap);
-		WMReleasePixmap(pixmap);
+	if (panel->selected && !panel->selectedValid)
+		WMSetLabelText(panel->statusLabel, _("Could not load image file "));
+	else {
+		snprintf(status, sizeof(status), wIconBrowserIndexComplete(panel->index)
+			 ? _("Icons: %d") : _("Searching folders... %d icons"),
+			 WMGetArrayItemCount(panel->results));
+		WMSetLabelText(panel->statusLabel, status);
 	}
 }
 
@@ -715,7 +699,6 @@ static void filterIcons(IconPanel *panel)
 					      selectedIconSource(panel), query, panel->disabledCategories);
 	WMArray *results = WMCreateArrayWithDestructor(256, freeIconResult);
 	int selected = -1;
-	char status[128];
 
 	wfree(query);
 	for (int i = 0; i < WMGetArrayItemCount(matches); i++) {
@@ -735,12 +718,9 @@ static void filterIcons(IconPanel *panel)
 	if (selected < 0) {
 		panel->selected = NULL;
 		WMSetButtonEnabled(panel->okButton, False);
-		WMSetLabelImage(panel->iconView, NULL);
 		WMSetTextFieldText(panel->fileField, "");
 	}
-	snprintf(status, sizeof(status), wIconBrowserIndexComplete(panel->index)
-		 ? _("Icons: %d") : _("Searching folders... %d icons"), WMGetArrayItemCount(results));
-	WMSetLabelText(panel->statusLabel, status);
+	updateIconStatus(panel);
 	refreshIconRows(panel);
 }
 
@@ -980,6 +960,7 @@ static void listIconPaths(IconPanel *panel)
 static void selectIcon(IconPanel *panel, int index)
 {
 	IconResult *result;
+	WMPixmap *pixmap;
 
 	if (index < 0 || index >= WMGetArrayItemCount(panel->results))
 		return;
@@ -989,7 +970,10 @@ static void selectIcon(IconPanel *panel, int index)
 	if (WMGetIconGridSelectedItem(panel->iconGrid) != index)
 		WMSelectIconGridItem(panel->iconGrid, index);
 	WMSetTextFieldText(panel->fileField, iconResultPath(panel, result));
-	setViewedImage(panel, result->path);
+	wIconBrowserThumbnail(WMWidgetScreen(panel->win), result->path, panel->thumbSize, 1, &pixmap);
+	panel->selectedValid = pixmap != NULL;
+	WMSetButtonEnabled(panel->okButton, panel->selectedValid);
+	updateIconStatus(panel);
 }
 
 static void thumbnailStep(void *data)
@@ -1058,6 +1042,26 @@ static void iconGridSelected(WMIconGrid *grid, int index, void *data)
 	selectIcon(panel, index);
 }
 
+static int findIconPrefix(WMIconGrid *grid, const char *prefix, void *data)
+{
+	IconPanel *panel = data;
+	char *folded = wIconCatalogFoldName(prefix);
+	size_t length = strlen(folded);
+	int match = -1;
+
+	(void)grid;
+	for (int i = 0; i < WMGetArrayItemCount(panel->results); i++) {
+		IconResult *result = WMGetFromArray(panel->results, i);
+
+		if (!strncmp(result->item->searchName, folded, length)) {
+			match = i;
+			break;
+		}
+	}
+	wfree(folded);
+	return match;
+}
+
 static void iconListEvent(XEvent *event, void *data)
 {
 	IconPanel *panel = data;
@@ -1093,7 +1097,7 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	int wmScaleWidth, wmScaleHeight;
 	int pwidth, pheight;
 	int padding, spacing, em, listWidth, fontHeight;
-	WMBox *column, *columns, *directories, *icons, *preview, *fileRow, *buttons, *searchRow;
+	WMBox *column, *columns, *directories, *icons, *fileRow, *buttons, *searchRow;
 	WMLabel *searchLabel;
 	WMSize size, buttonSize, cancelSize, maximum;
 
@@ -1130,7 +1134,6 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	WMSetBoxHorizontal(columns, True);
 	directories = WMCreateBox(columns);
 	icons = WMCreateBox(columns);
-	preview = WMCreateBox(columns);
 
 	boldFont = WMDefaultBoldSystemFont(scr->wmscreen);
 	panel->normalfont = WMDefaultSystemFont(scr->wmscreen);
@@ -1187,20 +1190,14 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	WMCreateEventHandler(WMWidgetView(panel->categoryBox), ButtonPressMask, categoryScrollEvent, panel);
 	panel->iconGrid = WMCreateIconGrid(icons, panel->tileWidth, panel->tileHeight,
 					   drawIconProc, iconGridSelected, panel);
+	WMSetIconGridFindProc(panel->iconGrid, findIconPrefix);
 	panel->iconList = WMGetIconGridList(panel->iconGrid);
 	WMCreateEventHandler(WMWidgetView(panel->iconList), KeyPressMask, iconListEvent, panel);
 	WMCreateEventHandler(WMWidgetView(panel->searchField), KeyPressMask, searchKeyEvent, panel);
 	WMCreateEventHandler(WMWidgetView(panel->searchField), ButtonPressMask, focusSearch, panel);
 	WMCreateEventHandler(WMWidgetView(panel->dirList), KeyPressMask, cancelKeyEvent, panel);
 
-	panel->iconView = WMCreateLabel(preview);
-	WMSetLabelImagePosition(panel->iconView, WIPOverlaps);
-	WMSetLabelRelief(panel->iconView, WRSunken);
-	WMSetLabelTextAlignment(panel->iconView, WACenter);
-	WMSetLabelWraps(panel->iconView, True);
-	buttonSize.width = buttonSize.height = WMAX(WMScaleX(75), 5 * fontHeight);
-	WMPackBoxSubview(preview, panel->iconView, buttonSize, False, spacing);
-	listWidth = WMAX(0, (int)maximum.width - 4 * padding - (int)buttonSize.width);
+	listWidth = WMAX(0, (int)maximum.width - 3 * padding);
 	WMPackBoxSubview(directories, panel->dirList,
 			 wmksize(WMAX(12 * em, WMIN(24 * em, listWidth * 24 / 66)),
 				 6 * WMGetListItemHeight(panel->dirList) + 4), True, spacing);
@@ -1214,12 +1211,10 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	panel->statusLabel = WMCreateLabel(icons);
 	WMPackBoxSubview(icons, panel->statusLabel, wmksize(12 * em, fontHeight + 6), False, 0);
 	WMPackBoxSubview(columns, directories, WMGetBoxMinimumSize(directories), True, padding);
-	WMPackBoxSubview(columns, icons, WMGetBoxMinimumSize(icons), True, padding);
-	WMPackBoxSubview(columns, preview, WMGetBoxMinimumSize(preview), False, 0);
+	WMPackBoxSubview(columns, icons, WMGetBoxMinimumSize(icons), True, 0);
 	WMPackBoxSubview(column, columns, WMGetBoxMinimumSize(columns), False, padding);
 	WMMapSubwidgets(directories);
 	WMMapSubwidgets(icons);
-	WMMapSubwidgets(preview);
 	WMMapSubwidgets(columns);
 
 	fileRow = WMCreateBox(column);

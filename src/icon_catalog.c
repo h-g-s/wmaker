@@ -113,7 +113,7 @@ static int themeExtension(const char *name)
 		;
 }
 
-static char *foldName(const char *text)
+char *wIconCatalogFoldName(const char *text)
 {
 #ifdef HAVE_GIO
 	if (g_utf8_validate(text, -1, NULL)) {
@@ -177,7 +177,7 @@ int wIconCatalogStep(WIconCatalog *catalog, int budget)
 			item->source = source;
 			item->name = wstrdup(entry->d_name);
 			item->stem = wstrdup(entry->d_name);
-			item->searchName = foldName(entry->d_name);
+			item->searchName = wIconCatalogFoldName(entry->d_name);
 			extension = source->themed ? strrchr(item->stem, '.') : NULL;
 			if (extension)
 				*extension = '\0';
@@ -208,7 +208,7 @@ WMArray *wIconCatalogFilter(WIconCatalog *catalog, const WIconSource *source,
 {
 	WMArray *results = WMCreateArray(256);
 	WMHashTable *seen = WMCreateHashTable(WMStringHashCallbacks);
-	char *folded = foldName(query);
+	char *folded = wIconCatalogFoldName(query);
 
 	for (int i = 0; i < WMGetArrayItemCount(catalog->items); i++) {
 		WIconCatalogItem *item = WMGetFromArray(catalog->items, i);

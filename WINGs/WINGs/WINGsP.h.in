@@ -526,7 +526,8 @@ void W_PaintText(W_View *view, Drawable d, WMFont *font,  int x, int y,
 int W_GetTextHeight(WMFont *font, const char *text, int width, int wrap);
 
 WMPixmap *W_CreateButtonImage(WMScreen *screen, WMPixmap *source, WMFont *font);
-void W_SetListUserHandlesNavigation(WMList *list, Bool flag);
+typedef void W_ListKeyProc(KeySym key, const char *text, int length, void *data);
+void W_SetListKeyHandler(WMList *list, W_ListKeyProc *proc, void *data);
 
 WMSize W_GetTextAndImageSize(WMFont *font, const char *text, WMPixmap *image,
                            WMImagePosition position);

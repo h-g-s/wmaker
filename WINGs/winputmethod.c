@@ -204,6 +204,8 @@ void W_SetPreeditPositon(W_View * view, int x, int y)
 int W_LookupString(W_View *view, XKeyPressedEvent *event, char *buffer, int buflen, KeySym *keysym, Status *status)
 {
 	WMScreen *scr = W_VIEW_SCREEN(view);
+	KeySym fallbackKey;
+	int length;
 
 	XSetInputFocus(scr->display, view->window, RevertToParent, CurrentTime);
 
@@ -211,7 +213,14 @@ int W_LookupString(W_View *view, XKeyPressedEvent *event, char *buffer, int bufl
 	if (view->xic)
 		return Xutf8LookupString(view->xic, event, buffer, buflen, keysym, status);
 #endif
-	return XLookupString(event, buffer, buflen, keysym, (XComposeStatus *) status);
+	if (!keysym)
+		keysym = &fallbackKey;
+	*keysym = NoSymbol;
+	length = XLookupString(event, buffer, buflen, keysym, NULL);
+	if (status)
+		*status = length > 0 ? (*keysym != NoSymbol ? XLookupBoth : XLookupChars) :
+			(*keysym != NoSymbol ? XLookupKeySym : XLookupNone);
+	return length;
 }
 
 /*

@@ -26,6 +26,8 @@ typedef struct W_List {
 	WMAction *doubleAction;
 
 	WMListDrawProc *draw;
+	W_ListKeyProc *keyHandler;
+	void *keyHandlerData;
 
 	WMHandlerID *idleID;	/* for updating the scroller after adding elements */
 
@@ -49,7 +51,6 @@ typedef struct W_List {
 		unsigned int buttonPressed:1;
 		unsigned int buttonWasPressed:1;
 		unsigned int focused:1;
-		unsigned int userNavigation:1;
 	} flags;
 } List;
 
@@ -299,9 +300,10 @@ void WMSetListUserDrawItemHeight(WMList * lPtr, unsigned short height)
 	updateGeometry(lPtr);
 }
 
-void W_SetListUserHandlesNavigation(WMList *lPtr, Bool flag)
+void W_SetListKeyHandler(WMList *lPtr, W_ListKeyProc *proc, void *data)
 {
-	lPtr->flags.userNavigation = flag != 0;
+	lPtr->keyHandler = proc;
+	lPtr->keyHandlerData = data;
 }
 
 void WMClearList(WMList * lPtr)
@@ -1232,9 +1234,9 @@ static void handleActionEvents(XEvent * event, void *data)
 		break;
 
 	case KeyPress:
-		char buffer[16];
-		KeySym ksym;
-		Status status;
+		char buffer[128];
+		KeySym ksym = NoSymbol;
+		Status status = XLookupNone;
 		int len;
 		WMScreen *scr = lPtr->view->screen;
 		XWindowAttributes wattr;
@@ -1248,6 +1250,10 @@ static void handleActionEvents(XEvent * event, void *data)
 		len = W_LookupString(lPtr->view, &event->xkey, buffer, (int)sizeof(buffer) - 1, &ksym, &status);
 		if (len < 0)
 			break;
+		if (len >= (int)sizeof(buffer)) {
+			wwarning("list keyboard input exceeds the input buffer");
+			break;
+		}
 		if (len > 0)
 			buffer[len] = '\0';
 
@@ -1256,13 +1262,10 @@ static void handleActionEvents(XEvent * event, void *data)
 			break;
 		}
 
-		if (lPtr->flags.userNavigation &&
-		    (ksym == XK_Up || ksym == XK_Down || ksym == XK_Left || ksym == XK_Right ||
-		     ksym == XK_Home || ksym == XK_End || ksym == XK_Page_Up || ksym == XK_Page_Down ||
-		     ksym == XK_KP_Up || ksym == XK_KP_Down || ksym == XK_KP_Left || ksym == XK_KP_Right ||
-		     ksym == XK_KP_Home || ksym == XK_KP_End ||
-		     ksym == XK_KP_Page_Up || ksym == XK_KP_Page_Down))
+		if (lPtr->keyHandler && ksym != XK_Return && ksym != XK_KP_Enter && ksym != XK_Escape) {
+			lPtr->keyHandler(ksym, buffer, len, lPtr->keyHandlerData);
 			break;
+		}
 
 		/* let the owner (a browser) or the window (a panel's default and cancel keys) see these */
 		if (ksym == XK_Return || ksym == XK_KP_Enter || ksym == XK_Escape

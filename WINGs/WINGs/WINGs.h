@@ -503,6 +503,7 @@ typedef void WMListDrawProc(WMList *lPtr, int index, Drawable d, char *text,
 typedef void WMIconGridDrawProc(WMIconGrid *grid, int index, Drawable drawable,
 			       WMRect *rect, Bool selected, void *data);
 typedef void WMIconGridAction(WMIconGrid *grid, int index, void *data);
+typedef int WMIconGridFindProc(WMIconGrid *grid, const char *prefix, void *data);
 
 
 /*
@@ -1327,6 +1328,8 @@ extern const char *WMListSelectionDidChangeNotification;
 WMIconGrid *WMCreateIconGrid(WMWidget *parent, int tileWidth, int tileHeight,
 			     WMIconGridDrawProc *draw, WMIconGridAction *action, void *data);
 WMList *WMGetIconGridList(WMIconGrid *grid);
+/* Return the model index of a prefix match, or -1; the prefix is input-method text. */
+void WMSetIconGridFindProc(WMIconGrid *grid, WMIconGridFindProc *find);
 void WMSetIconGridItems(WMIconGrid *grid, int count, int selected);
 void WMSelectIconGridItem(WMIconGrid *grid, int index);
 int WMGetIconGridSelectedItem(WMIconGrid *grid);

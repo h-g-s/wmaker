@@ -56,6 +56,7 @@ def main():
         manual = root / "manual"
         manual.mkdir()
         xpm(manual / "manual-needle.xpm", "#ff0000")
+        (manual / "invalid-image.xpm").write_text("not an image\n")
         theme = root / "data" / "icons" / "TestTheme"
         apps = theme / "16" / "apps"
         places = theme / "16" / "places"
@@ -102,8 +103,9 @@ def main():
                 return windows
 
             def chooser_geometry():
-                return next((g for g in visible().values()
-                             if 700 <= g[2] < 1024 and 400 <= g[3] < 768), None)
+                candidates = [g for g in visible().values()
+                              if 700 <= g[2] < 1024 and 400 <= g[3] < 768]
+                return min(candidates, key=lambda g: g[1]) if candidates else None
 
             def capture():
                 return subprocess.run(["import", "-window", "root", "-depth", "8", "rgb:-"],
@@ -128,13 +130,21 @@ def main():
                 offset = ((top - 1) * 1024 + left - 1) * 3
                 return image[offset:offset + 3] == b"\xae\xaa\xae"
 
-            def preview_has_blue(chooser):
+            def blue_is_selected(chooser):
                 image = capture()
-                x, y = chooser[0] + 760, chooser[1] + 70
-                pixels = b"".join(image[(row * 1024 + x) * 3:(row * 1024 + x + 85) * 3]
-                                  for row in range(y, y + 90))
-                return sum(pixels[i] < 5 and pixels[i + 1] < 5 and pixels[i + 2] > 240
-                           for i in range(0, len(pixels), 3)) >= 100
+                x, y = chooser[0] + 308, chooser[1] + 102
+                blue = [(column, row) for row in range(y, y + 55) for column in range(x, x + 435)
+                        if image[(row * 1024 + column) * 3:(row * 1024 + column + 1) * 3] == b"\x00\x00\xff"]
+                if not blue:
+                    return False
+                left, top = min(p[0] for p in blue), min(p[1] for p in blue)
+                offset = (top * 1024 + left - 5) * 3
+                return image[offset:offset + 3] == b"\xff\xff\xff"
+
+            def first_tile_selected(chooser):
+                image = capture()
+                offset = ((chooser[1] + 110) * 1024 + chooser[0] + 325) * 3
+                return image[offset:offset + 3] == b"\xff\xff\xff"
 
             def open_chooser():
                 run("xdotool", "mousemove", "250", "250", "mousedown", "3", "sleep", "0.3",
@@ -168,7 +178,8 @@ def main():
                 search(chooser, "needle")
                 all_colors = {b"\xff\x00\x00", b"\x00\xff\x00", b"\x00\x00\xff"}
                 wait_for(lambda: colors(chooser) == all_colors, "not all icon previews appeared")
-                run("xdotool", "mousemove", str(chooser[0] + 70), str(chooser[1] + 320), "click", "1")
+                run("xdotool", "mousemove", str(chooser[0] + 42), str(chooser[1] + 314),
+                    "sleep", "0.2", "click", "1")
                 wait_for(lambda: colors(chooser) == all_colors - {b"\x00\xff\x00"},
                          "disabling Applications did not filter the preview")
                 run("xdotool", "key", "Down")
@@ -201,8 +212,9 @@ def main():
                 search(chooser, "needle")
                 wait_for(lambda: colors(chooser) == {b"\xff\xff\x00", b"\x00\xff\x00", b"\x00\x00\xff"},
                          "reopened chooser did not refresh the changed thumbnail")
-                run("xdotool", "key", "Down", "sleep", "0.3", "key", "End")
-                wait_for(lambda: preview_has_blue(chooser), "End did not select the last preview")
+                run("xdotool", "key", "Down", "sleep", "0.3")
+                run("xdotool", "type", "--clearmodifiers", "pl")
+                wait_for(lambda: blue_is_selected(chooser), "typing a prefix did not select the icon")
                 run("xdotool", "key", "Return")
                 wait_for(lambda: not chooser_geometry(), "selected icon was not accepted")
                 attributes = defaults / "WMWindowAttributes"
@@ -215,6 +227,15 @@ def main():
                 run("xdotool", "mousemove", str(chooser[0] + 360), str(chooser[1] + 130),
                     "sleep", "0.2", "click", "1", "sleep", "0.2", "key", "Return")
                 wait_for(lambda: not chooser_geometry(), "mouse-selected icon was not accepted")
+                chooser = open_chooser()
+                search(chooser, "invalid-image")
+                run("xdotool", "sleep", "0.5", "key", "Down")
+                wait_for(lambda: first_tile_selected(chooser), "invalid image was not selected")
+                run("xdotool", "key", "Return")
+                time.sleep(0.3)
+                assert chooser_geometry(), "invalid image was accepted"
+                run("xdotool", "key", "Escape")
+                wait_for(lambda: not chooser_geometry(), "invalid-image chooser did not close")
                 assert manager.poll() is None
         finally:
             stop(client)

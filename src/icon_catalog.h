@@ -27,6 +27,7 @@ WMArray *wIconCatalogSources(WIconCatalog *catalog);
 int wIconCatalogStep(WIconCatalog *catalog, int budget);
 int wIconCatalogCount(WIconCatalog *catalog);
 int wIconCatalogSameSources(WIconCatalog *left, WIconCatalog *right);
+char *wIconCatalogFoldName(const char *text);
 WMArray *wIconCatalogFilter(WIconCatalog *catalog, const WIconSource *source,
 			    const char *query, WMHashTable *disabled);
 void wIconCatalogDestroy(WIconCatalog *catalog);

@@ -1,12 +1,19 @@
 #include "WINGsP.h"
 #include <X11/keysym.h>
+#include <string.h>
+
+#define TYPEAHEAD_CLEAR_DELAY 1000
 
 struct W_IconGrid {
 	WMList *list;
 	WMIconGridDrawProc *draw;
 	WMIconGridAction *action;
+	WMIconGridFindProc *find;
 	void *data;
 	int tileWidth, tileHeight, columns, count, selected;
+	char *prefix;
+	int prefixLength;
+	WMHandlerID typeaheadTimer;
 };
 
 static int gridWidth(WMIconGrid *grid)
@@ -83,26 +90,39 @@ static void selectItem(WMIconGrid *grid, int index, Bool notify)
 		grid->action(grid, index, grid->data);
 }
 
-static void handleGridEvent(XEvent *event, void *data)
+static void clearTypeahead(void *data)
+{
+	WMIconGrid *grid = data;
+
+	if (grid->typeaheadTimer)
+		WMDeleteTimerHandler(grid->typeaheadTimer);
+	grid->typeaheadTimer = NULL;
+	grid->prefixLength = 0;
+	if (grid->prefix)
+		grid->prefix[0] = '\0';
+}
+
+static void typeaheadTimeout(void *data)
+{
+	WMIconGrid *grid = data;
+
+	grid->typeaheadTimer = NULL;
+	clearTypeahead(grid);
+}
+
+static void handleGridKey(KeySym key, const char *text, int length, void *data)
 {
 	WMIconGrid *grid = data;
 	int index = grid->selected;
 
-	if (event->type == ButtonRelease && event->xbutton.button == Button1) {
-		int offset = WMGetScrollerWidth(WMGetListScroller(grid->list)) - 1;
-		int width = gridWidth(grid) / grid->columns;
-		int column, row;
-
-		if (event->xbutton.x < offset || event->xbutton.y < 2)
-			return;
-		column = (event->xbutton.x - offset) / WMAX(1, width);
-		row = WMGetListPosition(grid->list) + (event->xbutton.y - 2) / grid->tileHeight;
-		if (column < grid->columns)
-			selectItem(grid, row * grid->columns + column, True);
-	} else if (event->type == KeyPress && grid->count > 0 &&
-		   !(event->xkey.state & (ControlMask | Mod1Mask))) {
-		KeySym key = XLookupKeysym(&event->xkey, 0);
-
+	if (grid->count <= 0)
+		return;
+	switch (key) {
+	case XK_Left: case XK_KP_Left: case XK_Right: case XK_KP_Right:
+	case XK_Up: case XK_KP_Up: case XK_Down: case XK_KP_Down:
+	case XK_Page_Up: case XK_KP_Page_Up: case XK_Page_Down: case XK_KP_Page_Down:
+	case XK_Home: case XK_KP_Home: case XK_End: case XK_KP_End:
+		clearTypeahead(grid);
 		if (index < 0)
 			index = key == XK_End || key == XK_KP_End ? grid->count - 1 : 0;
 		else switch (key) {
@@ -119,18 +139,62 @@ static void handleGridEvent(XEvent *event, void *data)
 		case XK_Page_Down: case XK_KP_Page_Down: index += grid->columns * visibleRows(grid); break;
 		case XK_Home: case XK_KP_Home: index = 0; break;
 		case XK_End: case XK_KP_End: index = grid->count - 1; break;
-		default: return;
-		}
-		switch (key) {
-		case XK_Left: case XK_KP_Left: case XK_Right: case XK_KP_Right:
-		case XK_Up: case XK_KP_Up: case XK_Down: case XK_KP_Down:
-		case XK_Page_Up: case XK_KP_Page_Up: case XK_Page_Down: case XK_KP_Page_Down:
-		case XK_Home: case XK_KP_Home: case XK_End: case XK_KP_End:
-			selectItem(grid, WMAX(0, WMIN(index, grid->count - 1)), True);
-			break;
 		default: break;
 		}
+		selectItem(grid, WMAX(0, WMIN(index, grid->count - 1)), True);
+		return;
+	default:
+		break;
+	}
+	if (!grid->find)
+		return;
+	if (key == XK_BackSpace) {
+		if (grid->prefixLength == 0)
+			return;
+		do
+			grid->prefixLength--;
+		while (grid->prefixLength > 0 && ((unsigned char)grid->prefix[grid->prefixLength] & 0xc0) == 0x80);
+		grid->prefix[grid->prefixLength] = '\0';
+	} else {
+		if (length <= 0)
+			return;
+		for (int i = 0; i < length; i++)
+			if ((unsigned char)text[i] < 32 || (unsigned char)text[i] == 127)
+				return;
+		grid->prefix = wrealloc(grid->prefix, grid->prefixLength + length + 1);
+		memcpy(grid->prefix + grid->prefixLength, text, length);
+		grid->prefixLength += length;
+		grid->prefix[grid->prefixLength] = '\0';
+	}
+	index = grid->prefixLength ? grid->find(grid, grid->prefix, grid->data) : -1;
+	if (grid->typeaheadTimer)
+		WMDeleteTimerHandler(grid->typeaheadTimer);
+	grid->typeaheadTimer = grid->prefixLength ? WMAddTimerHandler(TYPEAHEAD_CLEAR_DELAY, typeaheadTimeout, grid) : NULL;
+	if (index >= 0 && index < grid->count)
+		selectItem(grid, index, True);
+}
+
+static void handleGridEvent(XEvent *event, void *data)
+{
+	WMIconGrid *grid = data;
+
+	if (event->type == ButtonRelease && event->xbutton.button == Button1) {
+		int offset = WMGetScrollerWidth(WMGetListScroller(grid->list)) - 1;
+		int width = gridWidth(grid) / grid->columns;
+		int column, row;
+
+		clearTypeahead(grid);
+		if (event->xbutton.x < offset || event->xbutton.y < 2)
+			return;
+		column = (event->xbutton.x - offset) / WMAX(1, width);
+		row = WMGetListPosition(grid->list) + (event->xbutton.y - 2) / grid->tileHeight;
+		if (column < grid->columns)
+			selectItem(grid, row * grid->columns + column, True);
+	} else if (event->type == FocusOut && event->xfocus.detail == NotifyDetailNone) {
+		clearTypeahead(grid);
 	} else if (event->type == DestroyNotify) {
+		clearTypeahead(grid);
+		wfree(grid->prefix);
 		WMRemoveNotificationObserver(grid);
 		wfree(grid);
 	}
@@ -165,8 +229,8 @@ WMIconGrid *WMCreateIconGrid(WMWidget *parent, int tileWidth, int tileHeight,
 	WMHangData(grid->list, grid);
 	WMSetListUserDrawItemHeight(grid->list, tileHeight);
 	WMSetListUserDrawProc(grid->list, drawRow);
-	W_SetListUserHandlesNavigation(grid->list, True);
-	WMCreateEventHandler(WMWidgetView(grid->list), ButtonReleaseMask | KeyPressMask | StructureNotifyMask,
+	W_SetListKeyHandler(grid->list, handleGridKey, grid);
+	WMCreateEventHandler(WMWidgetView(grid->list), ButtonReleaseMask | FocusChangeMask | StructureNotifyMask,
 			     handleGridEvent, grid);
 	WMSetViewNotifySizeChanges(WMWidgetView(grid->list), True);
 	WMAddNotificationObserver(resized, grid, WMViewSizeDidChangeNotification, WMWidgetView(grid->list));
@@ -176,6 +240,12 @@ WMIconGrid *WMCreateIconGrid(WMWidget *parent, int tileWidth, int tileHeight,
 WMList *WMGetIconGridList(WMIconGrid *grid)
 {
 	return grid->list;
+}
+
+void WMSetIconGridFindProc(WMIconGrid *grid, WMIconGridFindProc *find)
+{
+	clearTypeahead(grid);
+	grid->find = find;
 }
 
 void WMSetIconGridItems(WMIconGrid *grid, int count, int selected)
