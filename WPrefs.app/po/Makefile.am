@@ -22,6 +22,7 @@ POTFILES  = \
 	$(top_srcdir)/WPrefs.app/FontControls.c \
 	$(top_srcdir)/WPrefs.app/HotCornerShortcuts.c \
 	$(top_srcdir)/WPrefs.app/Icons.c \
+	$(top_srcdir)/WPrefs.app/IconTheme.c \
 	$(top_srcdir)/WPrefs.app/KeyboardShortcuts.c \
 	$(top_srcdir)/WPrefs.app/Menu.c \
 	$(top_srcdir)/src/applications_menu.h \

@@ -380,21 +380,80 @@ const char *wDesktopIconsResolve(WMDesktopIcons *lookup, GIcon *icon)
 	return path;
 }
 
-WMDesktopIcons *wDesktopIconsCreate(const char *name, int size, WMDesktopIconWatch watch, void *data)
+static GPtrArray *iconBases(void)
 {
 	const char *const *dataDirs = g_get_system_data_dirs();
+	GPtrArray *bases = g_ptr_array_new_with_free_func(g_free);
+
+	g_ptr_array_add(bases, g_build_filename(g_get_user_data_dir(), "icons", NULL));
+	g_ptr_array_add(bases, g_build_filename(g_get_home_dir(), ".icons", NULL));
+	for (unsigned int i = 0; dataDirs[i]; i++)
+		g_ptr_array_add(bases, g_build_filename(dataDirs[i], "icons", NULL));
+	g_ptr_array_add(bases, g_build_filename(g_get_user_data_dir(), "pixmaps", NULL));
+	for (unsigned int i = 0; dataDirs[i]; i++)
+		g_ptr_array_add(bases, g_build_filename(dataDirs[i], "pixmaps", NULL));
+	return bases;
+}
+
+static gint compareThemeNames(gconstpointer a, gconstpointer b)
+{
+	return g_utf8_collate(*(char * const *)a, *(char * const *)b);
+}
+
+GPtrArray *wDesktopIconThemes(void)
+{
+	GPtrArray *bases = iconBases();
+	GPtrArray *themes = g_ptr_array_new_with_free_func(g_free);
+	GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+
+	for (unsigned int i = 0; i < bases->len; i++) {
+		const char *base = g_ptr_array_index(bases, i);
+		GError *error = NULL;
+		GDir *dir = g_dir_open(base, 0, &error);
+		const char *name;
+
+		if (!dir) {
+			if (!g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+				wwarning(_("could not read icon directory \"%s\": %s"), base, error->message);
+			g_clear_error(&error);
+			continue;
+		}
+		while ((name = g_dir_read_name(dir))) {
+			char *path;
+			GKeyFile *index;
+			GError *readError = NULL;
+
+			if (!wDesktopIconThemeValid(name) || g_hash_table_contains(seen, name))
+				continue;
+			path = g_build_filename(base, name, "index.theme", NULL);
+			index = g_key_file_new();
+			if (g_key_file_load_from_file(index, path, G_KEY_FILE_NONE, &readError)) {
+				g_hash_table_add(seen, g_strdup(name));
+				if (g_key_file_has_key(index, "Icon Theme", "Name", NULL) &&
+				    !g_key_file_get_boolean(index, "Icon Theme", "Hidden", NULL))
+					g_ptr_array_add(themes, g_strdup(name));
+			} else if (!g_error_matches(readError, G_FILE_ERROR, G_FILE_ERROR_NOENT) &&
+				   !g_error_matches(readError, G_FILE_ERROR, G_FILE_ERROR_NOTDIR))
+				wwarning(_("could not read icon theme \"%s\": %s"), path, readError->message);
+			g_clear_error(&readError);
+			g_key_file_unref(index);
+			g_free(path);
+		}
+		g_dir_close(dir);
+	}
+	g_hash_table_unref(seen);
+	g_ptr_array_unref(bases);
+	g_ptr_array_sort(themes, compareThemeNames);
+	return themes;
+}
+
+WMDesktopIcons *wDesktopIconsCreate(const char *name, int size, WMDesktopIconWatch watch, void *data)
+{
 	WMDesktopIcons *lookup = g_new0(WMDesktopIcons, 1);
 
 	lookup->watch = watch;
 	lookup->watchData = data;
-	lookup->bases = g_ptr_array_new_with_free_func(g_free);
-	g_ptr_array_add(lookup->bases, g_build_filename(g_get_user_data_dir(), "icons", NULL));
-	g_ptr_array_add(lookup->bases, g_build_filename(g_get_home_dir(), ".icons", NULL));
-	for (unsigned int i = 0; dataDirs[i]; i++)
-		g_ptr_array_add(lookup->bases, g_build_filename(dataDirs[i], "icons", NULL));
-	g_ptr_array_add(lookup->bases, g_build_filename(g_get_user_data_dir(), "pixmaps", NULL));
-	for (unsigned int i = 0; dataDirs[i]; i++)
-		g_ptr_array_add(lookup->bases, g_build_filename(dataDirs[i], "pixmaps", NULL));
+	lookup->bases = iconBases();
 	lookup->fallbacks = g_ptr_array_new_with_free_func(freeIconDirectory);
 	for (unsigned int i = 0; i < lookup->bases->len; i++) {
 		IconDirectory *directory = g_new0(IconDirectory, 1);

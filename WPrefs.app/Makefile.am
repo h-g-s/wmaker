@@ -60,6 +60,10 @@ WPrefs_SOURCES = \
 	MenuPreferences.h \
 	MouseSettings.c \
 	Paths.c \
+	IconTheme.c \
+	IconTheme.h \
+	../src/desktop_icons.c \
+	../src/desktop_icons.h \
 	PanelLayout.c \
 	PanelLayout.h \
 	Preferences.c \
@@ -89,6 +93,7 @@ AM_CPPFLAGS = -DRESOURCE_PATH=\"$(wpdatadir)\" -DWMAKER_RESOURCE_PATH=\"$(pkgdat
 
 WPrefs_DEPENDENCIES = $(top_builddir)/WINGs/libWINGs.la
 
+WPrefs_CPPFLAGS = $(AM_CPPFLAGS) @GIO_CFLAGS@
 WPrefs_LDADD = \
 	$(top_builddir)/WINGs/libWINGs.la\
 	$(top_builddir)/WINGs/libWUtil.la\
@@ -97,7 +102,7 @@ WPrefs_LDADD = \
 	@LIBM@ \
 	@FCLIBS@ \
 	@XFT_LIBS@ \
-	@INTLIBS@
+	@INTLIBS@ @GIO_LIBS@
 
 wmwallpaper_SOURCES = wmwallpaper.c WallpaperChooser.c WallpaperChooser.h PanelLayout.c PanelLayout.h
 wmwallpaper_DEPENDENCIES = $(WPrefs_DEPENDENCIES)
@@ -140,8 +145,9 @@ window_handling_test_LDADD = $(WPrefs_LDADD)
 icons_test_SOURCES = icons_test.c FontControls.c FontControls.h PanelLayout.c PanelLayout.h
 icons_test_CPPFLAGS = $(AM_CPPFLAGS)
 icons_test_LDADD = $(WPrefs_LDADD)
-paths_test_SOURCES = paths_test.c PanelLayout.c PanelLayout.h
-paths_test_CPPFLAGS = $(AM_CPPFLAGS)
+paths_test_SOURCES = paths_test.c PanelLayout.c PanelLayout.h IconTheme.c IconTheme.h \
+	../src/desktop_icons.c ../src/desktop_icons.h
+paths_test_CPPFLAGS = $(AM_CPPFLAGS) @GIO_CFLAGS@
 paths_test_LDADD = $(WPrefs_LDADD)
 configurations_test_SOURCES = configurations_test.c FontControls.c FontControls.h PanelLayout.c PanelLayout.h
 configurations_test_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_IMAGE_PATH=\"$(abs_srcdir)/tiff\"

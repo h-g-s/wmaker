@@ -16,6 +16,7 @@ typedef struct {
 
 gboolean wDesktopIconThemeValid(const char *name);
 char *wDesktopIconTheme(void);
+GPtrArray *wDesktopIconThemes(void);
 WMDesktopIcons *wDesktopIconsCreate(const char *theme, int size, WMDesktopIconWatch watch, void *data);
 const char *wDesktopIconsResolve(WMDesktopIcons *icons, GIcon *icon);
 GPtrArray *wDesktopIconsDirectories(WMDesktopIcons *icons);

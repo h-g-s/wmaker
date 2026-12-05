@@ -20,6 +20,8 @@
 
 #include "WPrefs.h"
 #include "PanelLayout.h"
+#include "IconTheme.h"
+#include "../src/desktop_icons.h"
 #include <unistd.h>
 #include <assert.h>
 
@@ -46,6 +48,9 @@ typedef struct _Panel {
 	WMButton *icorB;
 #ifdef HAVE_GIO
 	WMButton *themeB;
+	WMPopUpButton *themeP;
+	GPtrArray *themeNames;
+	char *currentTheme;
 #endif
 
 	WMColor *red;
@@ -214,6 +219,24 @@ static void storeData(_Panel * panel)
 
 #ifdef HAVE_GIO
 	SetBoolForKey(WMGetButtonSelected(panel->themeB), "UseGTKIconTheme");
+	{
+		int selected = WMGetPopUpButtonSelectedItem(panel->themeP);
+		const char *theme = g_ptr_array_index(panel->themeNames, selected);
+
+		if (strcmp(theme, panel->currentTheme) != 0) {
+			GError *error = NULL;
+
+			if (WPrefsSaveGTKIconTheme(theme, &error)) {
+				g_free(panel->currentTheme);
+				panel->currentTheme = g_strdup(theme);
+			} else {
+				wwarning(_("could not save GTK icon theme: %s"), error->message);
+				WMRunAlertPanel(WMWidgetScreen(panel->parent), panel->parent, _("Error"),
+					       error->message, _("OK"), NULL, NULL);
+				g_error_free(error);
+			}
+		}
+	}
 #endif
 	list = WMCreatePLArray(NULL, NULL);
 	for (i = 0; i < WMGetListNumberOfRows(panel->icoL); i++) {
@@ -260,9 +283,41 @@ static WMSize createPathPage(_Panel *panel, const char *title, int identifier,
 					     rowHeight * 8 + 4), True, 10);
 #ifdef HAVE_GIO
 	if (identifier == 0) {
+		WMBox *row;
+		WMLabel *label;
+		WMSize popupSize;
+		int selected = -1;
+
 		panel->themeB = WMCreateSwitchButton(column);
 		WMSetButtonText(panel->themeB, _("Also search the GTK icon theme"));
 		WMPackBoxSubview(column, panel->themeB, WMGetButtonPreferredSize(panel->themeB), False, 8);
+		row = WMCreateBox(column);
+		WMSetBoxHorizontal(row, True);
+		label = WMCreateLabel(row);
+		WMSetLabelText(label, _("GTK icon theme:"));
+		panel->themeP = WMCreatePopUpButton(row);
+		panel->themeNames = wDesktopIconThemes();
+		panel->currentTheme = wDesktopIconTheme();
+		for (unsigned int i = 0; i < panel->themeNames->len; i++) {
+			const char *name = g_ptr_array_index(panel->themeNames, i);
+
+			WMAddPopUpButtonItem(panel->themeP, name);
+			if (!strcmp(name, panel->currentTheme))
+				selected = i;
+		}
+		if (selected < 0) {
+			selected = panel->themeNames->len;
+			g_ptr_array_add(panel->themeNames, g_strdup(panel->currentTheme));
+			WMAddPopUpButtonItem(panel->themeP, panel->currentTheme);
+		}
+		WMSetPopUpButtonSelectedItem(panel->themeP, selected);
+		popupSize = WMGetPopUpButtonPreferredSize(panel->themeP);
+		popupSize.width = WMIN(popupSize.width, WMAX(12 * WMWidthOfString(panel->font, "M", 1),
+					listWidth - WMGetLabelPreferredSize(label).width - 8));
+		WMPackBoxSubview(row, label, WMGetLabelPreferredSize(label), False, 8);
+		WMPackBoxSubview(row, panel->themeP, popupSize, True, 0);
+		WMPackBoxSubview(column, row, WMGetBoxMinimumSize(row), False, 8);
+		WMMapSubwidgets(row);
 	}
 #endif
 	actions = WMCreateBox(column);
