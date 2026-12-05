@@ -4,7 +4,25 @@
 #include "icon_search.h"
 #include "desktop_icons.h"
 
-extern char *FindImage(const char *paths, const char *file);
+char *FindImage(const char *paths, const char *file)
+{
+	const char *suffix;
+	char *path = NULL;
+
+	if (!file)
+		return NULL;
+	suffix = strrchr(file, ':');
+	if (suffix) {
+		char *base = wstrdup(file);
+
+		base[suffix - file] = 0;
+		path = wfindfile(paths, base);
+		wfree(base);
+	}
+	if (!suffix || !path)
+		path = wfindfile(paths, file);
+	return path;
+}
 
 #ifdef HAVE_GIO
 static void destroyLookup(gpointer data)

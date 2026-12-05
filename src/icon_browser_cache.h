@@ -6,8 +6,7 @@
 
 typedef struct WIconBrowserIndex WIconBrowserIndex;
 
-void wIconBrowserSchedulePreload(void);
-WIconBrowserIndex *wIconBrowserIndexAcquire(void);
+WIconBrowserIndex *wIconBrowserIndexAcquire(const char *paths, int size, int useTheme);
 void wIconBrowserIndexRelease(WIconBrowserIndex *index);
 WIconCatalog *wIconBrowserIndexCatalog(WIconBrowserIndex *index);
 int wIconBrowserIndexComplete(WIconBrowserIndex *index);

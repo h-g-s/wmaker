@@ -1,5 +1,4 @@
 #include "wconfig.h"
-#include "WindowMaker.h"
 #include "desktop_icons.h"
 #include "icon_browser_cache.h"
 
@@ -52,10 +51,10 @@ void wIconBrowserIndexRelease(WIconBrowserIndex *index)
 	wfree(index);
 }
 
-static WIconBrowserIndex *createIndex(void)
+static WIconBrowserIndex *createIndex(const char *iconPaths, int size, int useTheme)
 {
 	WIconBrowserIndex *index = wmalloc(sizeof(*index));
-	char *paths = wstrdup(wPreferences.icon_path ? wPreferences.icon_path : "");
+	char *paths = wstrdup(iconPaths ? iconPaths : "");
 	char *path, *save = NULL;
 
 	index->references = 1;
@@ -70,8 +69,8 @@ static WIconBrowserIndex *createIndex(void)
 	}
 	wfree(paths);
 #ifdef HAVE_GIO
-	if (wPreferences.use_gtk_icon_theme) {
-		WMDesktopIcons *icons = wDesktopIconsCreate(NULL, wPreferences.icon_size, NULL, NULL);
+	if (useTheme) {
+		WMDesktopIcons *icons = wDesktopIconsCreate(NULL, size, NULL, NULL);
 		GPtrArray *directories = wDesktopIconsDirectoryInfo(icons);
 		char *theme = wDesktopIconTheme();
 
@@ -103,13 +102,16 @@ static WIconBrowserIndex *createIndex(void)
 		g_ptr_array_unref(directories);
 		wDesktopIconsDestroy(icons);
 	}
+#else
+	(void)size;
+	(void)useTheme;
 #endif
 	return index;
 }
 
-WIconBrowserIndex *wIconBrowserIndexAcquire(void)
+WIconBrowserIndex *wIconBrowserIndexAcquire(const char *paths, int size, int useTheme)
 {
-	WIconBrowserIndex *candidate = createIndex();
+	WIconBrowserIndex *candidate = createIndex(paths, size, useTheme);
 
 	if (sharedIndex && ((!candidate->theme && !sharedIndex->theme) ||
 			    (candidate->theme && sharedIndex->theme && !strcmp(candidate->theme, sharedIndex->theme))) &&
@@ -133,20 +135,6 @@ WIconCatalog *wIconBrowserIndexCatalog(WIconBrowserIndex *index)
 int wIconBrowserIndexComplete(WIconBrowserIndex *index)
 {
 	return index->complete;
-}
-
-static void preload(void *data)
-{
-	WIconBrowserIndex *index;
-
-	(void)data;
-	index = wIconBrowserIndexAcquire();
-	wIconBrowserIndexRelease(index);
-}
-
-void wIconBrowserSchedulePreload(void)
-{
-	WMAddTimerHandler(1500, preload, NULL);
 }
 
 static int sameFile(const struct stat *a, const struct stat *b)

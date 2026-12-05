@@ -12,6 +12,10 @@ POTFILES  = \
 	$(top_srcdir)/WPrefs.app/Appearance.c \
 	$(top_srcdir)/WPrefs.app/ApplicationDefaults.c \
 	$(top_srcdir)/src/desktop_icons.c \
+	$(top_srcdir)/src/icon_browser_cache.c \
+	$(top_srcdir)/src/icon_catalog.c \
+	$(top_srcdir)/src/icon_chooser.c \
+	$(top_srcdir)/src/icon_search.c \
 	$(top_srcdir)/WPrefs.app/wmapplications.c \
 	$(top_srcdir)/WPrefs.app/Autostart.c \
 	$(top_srcdir)/WPrefs.app/Configurations.c \

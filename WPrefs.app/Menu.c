@@ -31,6 +31,8 @@
 #include "MenuPreferences.h"
 #include "../src/menuentry.h"
 #include "../src/applications_menu.h"
+#include "../src/icon_chooser.h"
+#include "../src/icon_browser_cache.h"
 #include <X11/Xft/Xft.h>
 
 typedef enum {
@@ -285,26 +287,83 @@ static void browseForFile(WMWidget * self, void *clientData)
 	wfree(oldprog);
 }
 
+static char *menuIconPaths(void)
+{
+	WMPropList *array = GetObjectForKey("IconPath");
+	WMPropList *fallback = NULL;
+	char *paths = wstrdup("");
+	Bool valid = array && WMIsPLArray(array) && WMGetPropListItemCount(array) > 0;
+
+	for (int i = 0; valid && i < WMGetPropListItemCount(array); i++)
+		valid = WMIsPLString(WMGetFromPLArray(array, i));
+	if (!valid) {
+		if (array)
+			wwarning(_("bad value in option IconPath. Using default path list"));
+		fallback = WMCreatePropListFromDescription(DEF_ICON_PATHS);
+		array = fallback;
+	}
+	for (int i = 0; i < WMGetPropListItemCount(array); i++) {
+		WMPropList *item = WMGetFromPLArray(array, i);
+		char *joined, *next;
+
+		joined = wstrconcat(paths, *paths ? ":" : "");
+		next = wstrconcat(joined, WMGetFromPLString(item));
+		wfree(joined);
+		wfree(paths);
+		paths = next;
+	}
+	if (fallback)
+		WMReleasePropList(fallback);
+	return paths;
+}
+
+static int menuIconSize(void)
+{
+	int size = GetIntegerForKey("IconSize");
+
+	return size > 0 ? size : 64;
+}
+
+static Bool menuUsesIconTheme(void)
+{
+	return !GetObjectForKey("UseGTKIconTheme") || GetBoolForKey("UseGTKIconTheme");
+}
+
+static void preloadMenuIcons(void *data)
+{
+	char *paths = menuIconPaths();
+	WIconBrowserIndex *index;
+
+	(void)data;
+	index = wIconBrowserIndexAcquire(paths, menuIconSize(), menuUsesIconTheme());
+	wIconBrowserIndexRelease(index);
+	wfree(paths);
+}
+
 static void iconClicked(WMWidget *widget, void *clientData)
 {
 	_Panel *panel = clientData;
-	WMFilePanel *filePanel;
-	char *path;
+	WMScreen *screen;
+	IconPanel *chooser;
+	char *path, *paths;
 
 	if (widget == panel->iconClearB) {
 		WMSetTextFieldText(panel->iconT, "");
 		updateMenuItem(panel, panel->currentItem, panel->iconT);
 		return;
 	}
-	filePanel = WMGetOpenPanel(WMWidgetScreen(widget));
-	WMSetFilePanelCanChooseDirectories(filePanel, False);
-	if (WMRunModalFilePanelForDirectory(filePanel, panel->parent, "/",
-					    _("Select Icon"), NULL)) {
-		path = WMGetFilePanelFileName(filePanel);
+	screen = WMWidgetScreen(widget);
+	paths = menuIconPaths();
+	chooser = wIconChooserCreate(screen, wmksize(WMAX(1, (int)WMScreenWidth(screen) - 40),
+						     WMAX(1, (int)WMScreenHeight(screen) - 80)),
+				     paths, menuIconSize(), menuUsesIconTheme(), True);
+	wfree(paths);
+	if (wIconChooserRunModal(chooser, GetWindow(), &path)) {
 		WMSetTextFieldText(panel->iconT, path);
 		updateMenuItem(panel, panel->currentItem, panel->iconT);
 		wfree(path);
 	}
+	wIconChooserDestroy(chooser);
 }
 
 static void sgrabClicked(WMWidget * w, void *data)
@@ -2164,6 +2223,7 @@ Panel *InitMenu(WMWidget *parent)
 	panel->description = _("Edit the applications menu and its behavior.");
 
 	panel->parent = parent;
+	WMAddTimerHandler(1500, preloadMenuIcons, NULL);
 
 	panel->callbacks.createWidgets = createPanel;
 	panel->callbacks.updateDomain = storeData;

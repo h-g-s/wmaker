@@ -416,6 +416,16 @@ static char *atomNames[] = {
  * global data declared in main.c is initialized
  *----------------------------------------------------------
  */
+static void wIconBrowserPreload(void *data)
+{
+	WIconBrowserIndex *index;
+
+	(void)data;
+	index = wIconBrowserIndexAcquire(wPreferences.icon_path, wPreferences.icon_size,
+					 wPreferences.use_gtk_icon_theme);
+	wIconBrowserIndexRelease(index);
+}
+
 void StartUp(Bool defaultScreenOnly)
 {
 	struct sigaction sig_action;
@@ -761,7 +771,7 @@ void StartUp(Bool defaultScreenOnly)
 	if (!wPreferences.flags.noupdates)
 		WMAddTimerHandler(3000, wDefaultsCheckDomains, NULL);
 #endif
-	wIconBrowserSchedulePreload();
+	WMAddTimerHandler(1500, wIconBrowserPreload, NULL);
 
 }
 

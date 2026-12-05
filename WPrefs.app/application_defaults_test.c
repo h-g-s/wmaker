@@ -4,11 +4,6 @@
 #include "ApplicationDefaults.h"
 #include <WINGs/WUtil.h>
 
-char *FindImage(const char *paths, const char *file)
-{
-	return wfindfile(paths, file);
-}
-
 #ifdef HAVE_GIO
 #include <glib/gstdio.h>
 #include <string.h>

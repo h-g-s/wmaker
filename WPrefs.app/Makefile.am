@@ -64,6 +64,14 @@ WPrefs_SOURCES = \
 	IconTheme.h \
 	../src/desktop_icons.c \
 	../src/desktop_icons.h \
+	../src/icon_search.c \
+	../src/icon_search.h \
+	../src/icon_catalog.c \
+	../src/icon_catalog.h \
+	../src/icon_browser_cache.c \
+	../src/icon_browser_cache.h \
+	../src/icon_chooser.c \
+	../src/icon_chooser.h \
 	PanelLayout.c \
 	PanelLayout.h \
 	Preferences.c \
@@ -131,8 +139,11 @@ wallpaper_test_LDADD = $(WPrefs_LDADD)
 appearance_test_SOURCES = appearance_test.c FontControls.c FontControls.h PanelLayout.c PanelLayout.h
 appearance_test_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_IMAGE_PATH=\"$(abs_srcdir)/tiff\"
 appearance_test_LDADD = $(WPrefs_LDADD)
-menu_test_SOURCES = menu_test.c editmenu.h xmodifier.c PanelLayout.c PanelLayout.h MenuPreferences.c MenuPreferences.h FontControls.c FontControls.h
-menu_test_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_IMAGE_PATH=\"$(abs_srcdir)/tiff\"
+menu_test_SOURCES = menu_test.c editmenu.h xmodifier.c PanelLayout.c PanelLayout.h MenuPreferences.c MenuPreferences.h FontControls.c FontControls.h \
+	../src/icon_catalog.c ../src/icon_catalog.h ../src/icon_browser_cache.c ../src/icon_browser_cache.h \
+	../src/icon_search.c ../src/icon_search.h ../src/desktop_icons.c ../src/desktop_icons.h \
+	../src/icon_chooser.h
+menu_test_CPPFLAGS = $(AM_CPPFLAGS) @GIO_CFLAGS@ -DTEST_IMAGE_PATH=\"$(abs_srcdir)/tiff\"
 menu_test_LDADD = $(WPrefs_LDADD)
 font_simple_test_SOURCES = font_simple_test.c PanelLayout.c PanelLayout.h
 font_simple_test_LDADD = $(WPrefs_LDADD)

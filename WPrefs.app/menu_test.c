@@ -2,11 +2,126 @@
 #undef NDEBUG
 #include <assert.h>
 #include <math.h>
+#define wIconChooserCreate testCreateIconChooser
 #include "Menu.c"
+#undef wIconChooserCreate
 #include "editmenu.c"
+#include "../src/icon_chooser.c"
 
 static int speed = 2;
 static Bool align = True, wrap = True, scroll = False, vi = True;
+static WMPropList *testIconPath, *testIconTheme;
+static WMWindow *testWindow;
+static IconPanel *activeChooser;
+
+WMWindow *GetWindow(void)
+{
+	return testWindow;
+}
+
+WMPropList *GetObjectForKey(const char *key)
+{
+	if (!strcmp(key, "IconPath")) return testIconPath;
+	if (!strcmp(key, "UseGTKIconTheme")) return testIconTheme;
+	return NULL;
+}
+
+int GetIntegerForKey(const char *key)
+{
+	assert(!strcmp(key, "IconSize"));
+	return 0;
+}
+
+IconPanel *testCreateIconChooser(WMScreen *screen, WMSize maximum, const char *paths,
+				int size, int useTheme, Bool allowFileBrowse)
+{
+	assert(!strcmp(paths, TEST_IMAGE_PATH));
+	assert(size == 64 && useTheme == (testIconTheme == NULL) && allowFileBrowse);
+	activeChooser = wIconChooserCreate(screen, maximum, paths, size, useTheme, allowFileBrowse);
+	return activeChooser;
+}
+
+static void chooseTestIcon(void *data)
+{
+	const char *name = data;
+	int found = -1;
+
+	while (!wIconCatalogStep(wIconBrowserIndexCatalog(activeChooser->index), 256))
+		;
+	WMSetTextFieldText(activeChooser->searchField, name);
+	filterIcons(activeChooser);
+	for (int i = 0; i < WMGetArrayItemCount(activeChooser->results); i++) {
+		IconResult *result = WMGetFromArray(activeChooser->results, i);
+		if (!strcmp(result->item->name, name))
+			found = i;
+	}
+	assert(found >= 0);
+	selectIcon(activeChooser, found);
+	assert(activeChooser->selectedValid);
+	buttonCallback(activeChooser->okButton, activeChooser);
+}
+
+static void cancelTestChooser(void *data)
+{
+	(void)data;
+	buttonCallback(activeChooser->cancelButton, activeChooser);
+}
+
+#if defined(HAVE_GIO) && defined(USE_XPM)
+static int filePanelWaits;
+
+static WMButton *findFilePanelOK(WMView *view)
+{
+	for (WMView *child = view->childrenList; child; child = child->nextSister) {
+		WMButton *found;
+
+		if (child->self && WMWidgetClass(child->self) == WC_Button &&
+		    WMGetButtonText(child->self) && !strcmp(WMGetButtonText(child->self), _("OK")))
+			return child->self;
+		found = findFilePanelOK(child);
+		if (found)
+			return found;
+	}
+	return NULL;
+}
+
+static void acceptFilePanel(void *data)
+{
+	WMScreen *screen = WMWidgetScreen(activeChooser->win);
+	WMButton *ok;
+
+	if (screen->modalView == WMWidgetView(activeChooser->win)) {
+		assert(++filePanelWaits < 100);
+		WMAddTimerHandler(50, acceptFilePanel, data);
+		return;
+	}
+	WMSetFilePanelDirectory(WMGetOpenPanel(screen), data);
+	ok = findFilePanelOK(screen->modalView);
+	assert(ok);
+	WMPerformButtonClick(ok);
+}
+
+static void browseTestIcon(void *data)
+{
+	Display *display = WMScreenDisplay(WMWidgetScreen(activeChooser->win));
+	Window window = WMWidgetXID(activeChooser->chooseButton);
+	XEvent event = { 0 };
+
+	event.xbutton.display = display;
+	event.xbutton.window = window;
+	event.xbutton.root = DefaultRootWindow(display);
+	event.xbutton.button = Button1;
+	event.xbutton.x = event.xbutton.y = 5;
+	event.xbutton.same_screen = True;
+	event.type = ButtonPress;
+	XSendEvent(display, window, False, ButtonPressMask, &event);
+	event.type = ButtonRelease;
+	XSendEvent(display, window, False, ButtonReleaseMask, &event);
+	XFlush(display);
+	filePanelWaits = 0;
+	WMAddTimerHandler(100, acceptFilePanel, data);
+}
+#endif
 
 char *LocateImage(const char *name)
 {
@@ -18,6 +133,7 @@ char *LocateImage(const char *name)
 
 Bool GetBoolForKey(const char *key)
 {
+	if (strcmp(key, "UseGTKIconTheme") == 0) return False;
 	if (strcmp(key, "AlignSubmenus") == 0) return align;
 	if (strcmp(key, "WrapMenus") == 0) return wrap;
 	if (strcmp(key, "ScrollableMenus") == 0) return scroll;
@@ -180,6 +296,9 @@ int main(int argc, char **argv)
 	WMScreen *screen;
 	char root[] = "/tmp/wmaker-menu-test-XXXXXX";
 	char *path;
+#if defined(HAVE_GIO) && defined(USE_XPM)
+	char *themeDir, *themeFile, *iconFile, *configDir, *configFile, *dataDir;
+#endif
 	WMPropList *source;
 	WMenuEntrySpec spec;
 	const char *menu =
@@ -199,10 +318,38 @@ int main(int argc, char **argv)
 		return 77;
 	assert(mkdtemp(root));
 	assert(setenv("WMAKER_USER_ROOT", root, 1) == 0);
+#if defined(HAVE_GIO) && defined(USE_XPM)
+	dataDir = g_build_filename(root, "data", NULL);
+	themeDir = g_build_filename(dataDir, "icons", "MenuTheme", "16", "apps", NULL);
+	configDir = g_build_filename(root, "config", "gtk-4.0", NULL);
+	assert(g_mkdir_with_parents(themeDir, 0700) == 0);
+	assert(g_mkdir_with_parents(configDir, 0700) == 0);
+	themeFile = g_build_filename(dataDir, "icons", "MenuTheme", "index.theme", NULL);
+	iconFile = g_build_filename(themeDir, "menu-themed.xpm", NULL);
+	configFile = g_build_filename(configDir, "settings.ini", NULL);
+	assert(g_file_set_contents(themeFile,
+		"[Icon Theme]\nName=MenuTheme\nDirectories=16/apps\n"
+		"[16/apps]\nSize=16\nType=Fixed\nContext=Applications\n", -1, NULL));
+	assert(g_file_set_contents(iconFile,
+		"/* XPM */\nstatic char *icon[] = {\n"
+		"\"2 2 1 1\",\n\". c #ff0000\",\n\"..\",\n\"..\"};\n", -1, NULL));
+	assert(g_file_set_contents(configFile, "[Settings]\ngtk-icon-theme-name=MenuTheme\n", -1, NULL));
+	char *configHome = g_build_filename(root, "config", NULL);
+	char *emptyData = g_build_filename(root, "empty", NULL);
+	assert(setenv("HOME", root, 1) == 0);
+	assert(setenv("XDG_DATA_HOME", dataDir, 1) == 0);
+	assert(setenv("XDG_DATA_DIRS", emptyData, 1) == 0);
+	assert(setenv("XDG_CONFIG_HOME", configHome, 1) == 0);
+	g_free(configHome);
+	g_free(emptyData);
+#endif
 	WMInitializeApplication("menu_test", &argc, argv);
 	display = XOpenDisplay(NULL);
 	assert(display);
 	screen = WMCreateScreen(display, DefaultScreen(display));
+	WMPropList *iconDirectory = WMCreatePLString(TEST_IMAGE_PATH);
+	testIconPath = WMCreatePLArray(iconDirectory, NULL);
+	WMReleasePropList(iconDirectory);
 	source = WMCreatePropListFromDescription(menu);
 	assert(source);
 	path = wdefaultspathfordomain("WMRootMenu");
@@ -224,6 +371,7 @@ int main(int argc, char **argv)
 		WMSetWidgetDefaultBoldFont(screen, font);
 		WMReleaseFont(font);
 		window = WMCreateWindow(screen, "menuTest");
+		testWindow = window;
 		viewport = WMCreateScrollView(window);
 		content = WMCreateFrame(window);
 		WMSetScrollViewRelief(viewport, WRFlat);
@@ -342,6 +490,39 @@ int main(int argc, char **argv)
 		menuItemSelected(&menuDelegate, panel->menu, item);
 		ItemData *runData = WGetEditMenuItemData(item);
 		assert(strcmp(runData->icon, "terminal.png") == 0);
+		if (n == 0) {
+			testIconTheme = WMCreatePLString("NO");
+			WMAddTimerHandler(10, chooseTestIcon, "menus.tiff");
+			iconClicked(panel->iconBrowseB, panel);
+			assert(!strcmp(runData->icon, "menus.tiff"));
+			WMPropList *chosen = processData("Run", runData);
+			assert(wMenuParseEntry(chosen, &spec) && !strcmp(spec.icon, "menus.tiff"));
+			WMReleasePropList(chosen);
+#if defined(HAVE_GIO) && defined(USE_XPM)
+			WMAddTimerHandler(10, browseTestIcon, iconFile);
+			iconClicked(panel->iconBrowseB, panel);
+			assert(!strcmp(runData->icon, iconFile));
+#endif
+			WMReleasePropList(testIconTheme);
+			testIconTheme = NULL;
+#if defined(HAVE_GIO) && defined(USE_XPM)
+			WMAddTimerHandler(10, chooseTestIcon, "menu-themed.xpm");
+			iconClicked(panel->iconBrowseB, panel);
+			assert(!strcmp(runData->icon, "menu-themed"));
+			chosen = processData("Run", runData);
+			assert(wMenuParseEntry(chosen, &spec) && !strcmp(spec.icon, "menu-themed"));
+			WMReleasePropList(chosen);
+#endif
+			WMAddTimerHandler(10, cancelTestChooser, NULL);
+			iconClicked(panel->iconBrowseB, panel);
+#if defined(HAVE_GIO) && defined(USE_XPM)
+			assert(!strcmp(runData->icon, "menu-themed"));
+#else
+			assert(!strcmp(runData->icon, "menus.tiff"));
+#endif
+			WMSetTextFieldText(panel->iconT, "terminal.png");
+			updateMenuItem(panel, item, panel->iconT);
+		}
 		char *iconText = WMGetTextFieldText(panel->iconT);
 		assert(strcmp(iconText, "terminal.png") == 0);
 		wfree(iconText);
@@ -461,6 +642,33 @@ int main(int argc, char **argv)
 		wfree(panel);
 	}
 	WMReleasePropList(source);
+	WMReleasePropList(testIconPath);
+#if defined(HAVE_GIO) && defined(USE_XPM)
+	assert(unlink(iconFile) == 0);
+	assert(unlink(themeFile) == 0);
+	assert(unlink(configFile) == 0);
+	assert(rmdir(themeDir) == 0);
+	char *directory = g_path_get_dirname(themeDir);
+	assert(rmdir(directory) == 0);
+	g_free(directory);
+	directory = g_path_get_dirname(themeFile);
+	assert(rmdir(directory) == 0);
+	g_free(directory);
+	directory = g_build_filename(dataDir, "icons", NULL);
+	assert(rmdir(directory) == 0);
+	g_free(directory);
+	assert(rmdir(dataDir) == 0);
+	assert(rmdir(configDir) == 0);
+	directory = g_path_get_dirname(configDir);
+	assert(rmdir(directory) == 0);
+	g_free(directory);
+	g_free(themeDir);
+	g_free(themeFile);
+	g_free(iconFile);
+	g_free(configDir);
+	g_free(configFile);
+	g_free(dataDir);
+#endif
 	assert(unlink(path) == 0);
 	wfree(path);
 	char defaults[sizeof(root) + 16];

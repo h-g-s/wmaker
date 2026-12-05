@@ -43,6 +43,8 @@ wmaker_SOURCES = 	\
 	icon_catalog.h \
 	icon_browser_cache.c \
 	icon_browser_cache.h \
+	icon_chooser.c \
+	icon_chooser.h \
 	dockedapp.c \
 	dockedapp.h \
 	dock.h \

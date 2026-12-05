@@ -22,6 +22,7 @@ POTFILES  = \
 	$(top_srcdir)/src/cycling.c \
 	$(top_srcdir)/src/defaults.c \
 	$(top_srcdir)/src/dialog.c \
+	$(top_srcdir)/src/icon_chooser.c \
 	$(top_srcdir)/src/dock.c \
 	$(top_srcdir)/src/desktop_entry.c \
 	$(top_srcdir)/src/desktop_icons.c \
