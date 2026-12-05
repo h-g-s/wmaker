@@ -319,6 +319,7 @@ typedef struct WCoord {
 extern struct WPreferences {
 	char *pixmap_path;                 /* : separated list of paths to find pixmaps */
 	char *icon_path;                   /* : separated list of paths to find icons */
+	char use_gtk_icon_theme;
 	WMArray *fallbackWMs;              /* fallback window manager list */
 	char *logger_shell;                /* shell to log child stdi/o */
 	RImage *button_images;             /* titlebar button images */

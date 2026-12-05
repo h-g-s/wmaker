@@ -24,6 +24,23 @@ void SetObjectForKey(WMPropList *value, const char *key)
 	WMReleasePropList(name);
 }
 
+#ifdef HAVE_GIO
+Bool GetBoolForKey(const char *key)
+{
+	WMPropList *value = GetObjectForKey(key);
+
+	return value && strcmp(WMGetFromPLString(value), "YES") == 0;
+}
+
+void SetBoolForKey(Bool value, const char *key)
+{
+	WMPropList *text = WMCreatePLString(value ? "YES" : "NO");
+
+	SetObjectForKey(text, key);
+	WMReleasePropList(text);
+}
+#endif
+
 void AddSection(Panel *panel, const char *iconFile)
 {
 	(void)panel;
@@ -95,6 +112,10 @@ static void testPanel(WMScreen *screen)
 		panel = (_Panel *)InitPaths(window);
 		assert(panel->callbacks.automaticLayout);
 		createPanel((Panel *)panel);
+#ifdef HAVE_GIO
+		assert(WMGetButtonSelected(panel->themeB));
+		WMSetButtonSelected(panel->themeB, False);
+#endif
 		size = WMGetBoxMinimumSize(panel->box);
 		assert(size.width > previous.width && size.height > previous.height);
 		previous = size;
@@ -116,6 +137,9 @@ static void testPanel(WMScreen *screen)
 		WMSelectListItem(panel->pixL, 0);
 		WMPerformButtonClick(panel->pixrB);
 		storeData(panel);
+#ifdef HAVE_GIO
+		assert(!GetBoolForKey("UseGTKIconTheme"));
+#endif
 		assert(WMGetPropListItemCount(GetObjectForKey("IconPath")) == 2);
 		assert(strcmp(WMGetFromPLString(WMGetFromPLArray(GetObjectForKey("PixmapPath"), 0)), "/usr") == 0);
 		WMSelectTabViewItemAtIndex(panel->tabv, 0);

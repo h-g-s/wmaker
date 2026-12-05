@@ -408,6 +408,8 @@ WDefaultEntry optionList[] = {
 	    &wPreferences.pixmap_path, getPathList, NULL, NULL, NULL},
 	{"IconPath", DEF_ICON_PATHS, NULL,
 	    &wPreferences.icon_path, getPathList, NULL, NULL, NULL},
+	{"UseGTKIconTheme", "YES", NULL,
+	    &wPreferences.use_gtk_icon_theme, getBool, NULL, NULL, NULL},
 	{"ColormapMode", "auto", seColormapModes,
 	    &wPreferences.colormap_mode, getEnum, NULL, NULL, NULL},
 	{"AutoFocus", "YES", NULL,

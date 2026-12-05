@@ -89,7 +89,7 @@ static void updateSettingsPanelIcon(AppSettingsPanel * panel)
 	else {
 		char *path;
 
-		path = FindImage(wPreferences.icon_path, file);
+		path = FindIcon(file, wPreferences.icon_size);
 		if (!path) {
 			wwarning(_("could not find icon %s, used in a docked application"), file);
 			wfree(file);

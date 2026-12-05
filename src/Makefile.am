@@ -35,6 +35,10 @@ wmaker_SOURCES = 	\
 	dock.c \
 	desktop_entry.c \
 	desktop_entry.h \
+	desktop_icons.c \
+	desktop_icons.h \
+	icon_search.c \
+	icon_search.h \
 	dockedapp.c \
 	dockedapp.h \
 	dock.h \

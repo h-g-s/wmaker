@@ -62,6 +62,7 @@
 #include "window.h"
 #include "actions.h"
 #include "xinerama.h"
+#include "desktop_icons.h"
 
 
 static WMPoint getCenter(WScreen * scr, int width, int height)
@@ -573,6 +574,9 @@ typedef struct IconPanel {
 	WMList *dirList;
 	WMList *iconList;
 	WMFont *normalfont;
+#ifdef HAVE_GIO
+	GPtrArray *themeDirectories;
+#endif
 
 	WMButton *previewButton;
 
@@ -718,8 +722,9 @@ static void listCallback(void *self, void *data)
 	}
 }
 
-static void listIconPaths(WMList * lPtr)
+static void listIconPaths(IconPanel *panel)
 {
+	WMList *lPtr = panel->dirList;
 	char *paths;
 	char *path;
 
@@ -727,7 +732,7 @@ static void listIconPaths(WMList * lPtr)
 
 	path = strtok(paths, ":");
 
-	do {
+	while (path) {
 		char *tmp;
 
 		tmp = wexpandpath(path);
@@ -736,9 +741,20 @@ static void listIconPaths(WMList * lPtr)
 		if (access(tmp, X_OK) == 0)
 			WMAddListItem(lPtr, path);
 		wfree(tmp);
-	} while ((path = strtok(NULL, ":")) != NULL);
+		path = strtok(NULL, ":");
+	}
 
 	wfree(paths);
+#ifdef HAVE_GIO
+	if (wPreferences.use_gtk_icon_theme) {
+		WMDesktopIcons *icons = wDesktopIconsCreate(NULL, wPreferences.icon_size, NULL, NULL);
+
+		panel->themeDirectories = wDesktopIconsDirectories(icons);
+		wDesktopIconsDestroy(icons);
+		for (unsigned int i = 0; i < panel->themeDirectories->len; i++)
+			WMAddListItem(lPtr, g_ptr_array_index(panel->themeDirectories, i));
+	}
+#endif
 }
 
 static void drawIconProc(WMList * lPtr, int index, Drawable d, char *text, int state, WMRect * rect)
@@ -1128,7 +1144,7 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	}
 
 	/* put icon paths in the list */
-	listIconPaths(panel->dirList);
+	listIconPaths(panel);
 
 	WMMapWidget(panel->win);
 
@@ -1144,7 +1160,7 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	}
 
 	if (panel->result) {
-		char *defaultPath, *wantedPath;
+		char *defaultPath, *wantedPath, *selectedName = NULL;
 
 		/* check if the file the user selected is not the one that
 		 * would be loaded by default with the current search path */
@@ -1153,9 +1169,15 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 			wfree(*file);
 			*file = NULL;
 		} else {
-			defaultPath = FindImage(wPreferences.icon_path, *file);
 			wantedPath = WMGetTextFieldText(panel->fileField);
-			if (defaultPath) {
+#ifdef HAVE_GIO
+			selectedName = wThemeIconName(panel->themeDirectories,
+						      WMGetListSelectedItem(panel->dirList)->text, *file,
+						      wPreferences.icon_path, wPreferences.icon_size);
+#endif
+			if (selectedName) {
+				*file = selectedName;
+			} else if ((defaultPath = FindIcon(*file, wPreferences.icon_size))) {
 				/* if the file is not the default, use full path */
 				if (strcmp(wantedPath, defaultPath) != 0) {
 					*file = wstrdup(wantedPath);
@@ -1163,7 +1185,8 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 					*file = wstrdup(*file);
 				}
 				wfree(defaultPath);
-			}
+			} else
+				*file = wstrdup(wantedPath);
 			wfree(wantedPath);
 		}
 	} else {
@@ -1173,6 +1196,10 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	result = panel->result;
 
 	WMReleaseFont(panel->normalfont);
+#ifdef HAVE_GIO
+	if (panel->themeDirectories)
+		g_ptr_array_unref(panel->themeDirectories);
+#endif
 
 	WMUnmapWidget(panel->win);
 

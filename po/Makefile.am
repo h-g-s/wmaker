@@ -24,11 +24,13 @@ POTFILES  = \
 	$(top_srcdir)/src/dialog.c \
 	$(top_srcdir)/src/dock.c \
 	$(top_srcdir)/src/desktop_entry.c \
+	$(top_srcdir)/src/desktop_icons.c \
 	$(top_srcdir)/src/dockedapp.c \
 	$(top_srcdir)/src/event.c \
 	$(top_srcdir)/src/framewin.c \
 	$(top_srcdir)/src/geomview.c \
 	$(top_srcdir)/src/icon.c \
+	$(top_srcdir)/src/icon_search.c \
 	$(top_srcdir)/src/keytree.c \
 	$(top_srcdir)/src/main.c \
 	$(top_srcdir)/src/menu.c \

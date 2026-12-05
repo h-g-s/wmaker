@@ -386,7 +386,7 @@ int wIconChangeImageFile(WIcon *icon, const char *file)
 		return 1;
 
 	/* Find the new image */
-	path = FindImage(wPreferences.icon_path, file);
+	path = FindIcon(file, wPreferences.icon_size);
 	if (!path)
 		return 0;
 

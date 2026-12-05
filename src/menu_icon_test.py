@@ -55,6 +55,20 @@ def main():
             data = root / "data"
             applications = data / "applications"
             applications.mkdir(parents=True)
+            theme = data / "icons" / "TestTheme"
+            small = theme / "16" / "places"
+            large = theme / "48" / "places"
+            small.mkdir(parents=True)
+            large.mkdir(parents=True)
+            (theme / "index.theme").write_text(
+                "[Icon Theme]\nName=TestTheme\nDirectories=16/places,48/places\n"
+                "[16/places]\nSize=16\nType=Fixed\n[48/places]\nSize=48\nType=Fixed\n"
+            )
+            xpm(small / "test-folder.xpm", 16, 16, "#ffff00")
+            xpm(large / "test-folder.xpm", 48, 48, "#ff00ff")
+            gtk = root / "config" / "gtk-4.0"
+            gtk.mkdir(parents=True)
+            (gtk / "settings.ini").write_text("[Settings]\ngtk-icon-theme-name=TestTheme\n")
             desktop = (
                 "[Desktop Entry]\nType=Application\nName=Network Test\n"
                 f"Exec={shutil.which('touch')} {root}/application-launched\n"
@@ -115,7 +129,8 @@ def main():
                     raw = run("import", "-window", "root", "-depth", "8", "rgb:-")
                     assert len(raw) == 800 * 600 * 3
                     result = {}
-                    for color in (b"\xff\x00\x00", b"\x00\xff\x00", b"\x00\x00\xff"):
+                    for color in (b"\xff\x00\x00", b"\x00\xff\x00", b"\x00\x00\xff",
+                                  b"\xff\xff\x00", b"\xff\x00\xff"):
                         positions = [i // 3 for i in range(0, len(raw), 3) if raw[i:i + 3] == color]
                         if positions:
                             xs = [p % 800 for p in positions]
@@ -169,6 +184,16 @@ def main():
                     wait_for(lambda: b"\xff\x00\x00" not in pixels())
                     time.sleep(0.2)
                     assert manager.poll() is None, (root / "wmaker.log").read_text()
+                    replacement = defaults / "WMRootMenu.new"
+                    replacement.write_text('(Icons, (Theme, ICON, "test-folder", REFRESH))')
+                    replacement.replace(menu_file)
+                    run("xdotool", "mousemove", "600", "500", "click", "1")
+                    run("xdotool", "mousemove", "110", "110")
+                    time.sleep(0.2)
+                    run("xdotool", "click", "3")
+                    wait_for(lambda: b"\xff\xff\x00" in pixels(),
+                             lambda: f"{pixels()}\n{(root / 'wmaker.log').read_text()}")
+                    assert b"\xff\x00\xff" not in pixels()
                 stop(manager)
                 manager_log.seek(0)
                 log = manager_log.read()

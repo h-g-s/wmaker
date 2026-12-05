@@ -2,10 +2,17 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "ApplicationDefaults.h"
+#include <WINGs/WUtil.h>
+
+char *FindImage(const char *paths, const char *file)
+{
+	return wfindfile(paths, file);
+}
 
 #ifdef HAVE_GIO
 #include <glib/gstdio.h>
 #include <string.h>
+#include "../src/icon_search.h"
 
 #define main wmapplications_main
 #include "wmapplications.c"
@@ -234,6 +241,92 @@ static void iconThemeTest(void)
 	wDesktopIconsDestroy(icons);
 }
 
+static void iconSearchTest(void)
+{
+	WMDesktopIcons *icons;
+	GPtrArray *directories;
+	char *theme = g_build_filename(dataDir, "icons", "TestSelected", NULL);
+	char *small = g_build_filename(theme, "16", "places", NULL);
+	char *large = g_build_filename(theme, "48", "places", NULL);
+	char *expected = g_build_filename(small, "folder.png", NULL);
+	char *gtk4 = g_build_filename(configDir, "gtk-4.0", NULL);
+	char *gtk3 = g_build_filename(configDir, "gtk-3.0", NULL);
+	char *path;
+	gboolean found = FALSE;
+
+	g_assert_cmpint(g_mkdir_with_parents(small, 0700), ==, 0);
+	g_assert_cmpint(g_mkdir_with_parents(large, 0700), ==, 0);
+	writeFile(theme, "index.theme",
+		  "[Icon Theme]\nName=TestSelected\nDirectories=16/places,48/places\nInherits=TestParent\n"
+		  "[16/places]\nSize=16\nType=Fixed\n[48/places]\nSize=48\nType=Fixed\n");
+	writeFile(small, "folder.png", "small");
+	writeFile(large, "folder.png", "large");
+	g_assert_null(wFindIcon(root, "folder", 16, 0));
+	path = wFindIcon(root, "folder.png", 16, 1);
+	g_assert_cmpstr(path, ==, expected);
+	wfree(path);
+	g_free(expected);
+	expected = g_build_filename(large, "folder.png", NULL);
+	path = wFindIcon(root, "folder", 48, 1);
+	g_assert_cmpstr(path, ==, expected);
+	wfree(path);
+	path = wFindIcon(root, "browser-themed", 16, 1);
+	g_assert_nonnull(path);
+	g_assert_nonnull(strstr(path, "/TestParent/"));
+	wfree(path);
+	path = wFindIcon(root, "old-themed", 16, 1);
+	g_assert_nonnull(path);
+	g_assert_nonnull(strstr(path, "/hicolor/"));
+	wfree(path);
+	writeFile(root, "folder.png", "manual");
+	path = wFindIcon(root, "folder.png", 16, 1);
+	g_assert_nonnull(path);
+	g_assert_true(g_str_has_prefix(path, root));
+	g_assert_cmpstr(path + strlen(root), ==, "/folder.png");
+	wfree(path);
+	g_assert_null(wFindIcon(root, "../folder.png", 16, 1));
+	icons = wDesktopIconsCreate(NULL, 16, NULL, NULL);
+	directories = wDesktopIconsDirectories(icons);
+	for (unsigned int i = 0; i < directories->len; i++)
+		if (!strcmp(g_ptr_array_index(directories, i), large))
+			found = TRUE;
+	g_assert_true(found);
+	path = wThemeIconName(directories, large, "folder.png", root, 16);
+	g_assert_cmpstr(path, ==, "folder");
+	wfree(path);
+	g_assert_null(wThemeIconName(directories, root, "folder.png", root, 16));
+	g_assert_null(wThemeIconName(directories, large, "folder.txt", root, 16));
+	writeFile(root, "folder", "manual");
+	g_assert_null(wThemeIconName(directories, large, "folder.png", root, 16));
+	path = g_build_filename(root, "folder", NULL);
+	g_assert_cmpint(g_remove(path), ==, 0);
+	g_free(path);
+	g_ptr_array_unref(directories);
+	wDesktopIconsDestroy(icons);
+	g_assert_cmpint(g_mkdir(gtk3, 0700), ==, 0);
+	writeFile(gtk3, "settings.ini", "[Settings]\ngtk-icon-theme-name=TestParent\n");
+	path = wDesktopIconTheme();
+	g_assert_cmpstr(path, ==, "TestSelected");
+	g_free(path);
+	writeFile(gtk4, "settings.ini", "[Settings]\ngtk-icon-theme-name=TestParent\n");
+	g_usleep(5100000);
+	g_assert_null(wFindIcon(root, "folder", 16, 1));
+	path = wDesktopIconTheme();
+	g_assert_cmpstr(path, ==, "TestParent");
+	g_free(path);
+	writeFile(gtk4, "settings.ini", "[Settings]\n");
+	path = wDesktopIconTheme();
+	g_assert_cmpstr(path, ==, "TestParent");
+	g_free(path);
+	writeFile(gtk4, "settings.ini", "[Settings]\ngtk-icon-theme-name=TestSelected\n");
+	g_free(expected);
+	g_free(gtk3);
+	g_free(gtk4);
+	g_free(large);
+	g_free(small);
+	g_free(theme);
+}
+
 static WMPixmap *selectedIcon(ApplicationRow *row)
 {
 	return WMGetMenuItemPixmap(WMGetPopUpButtonMenuItem(row->popup,
@@ -452,6 +545,7 @@ int main(int argc, char **argv)
 	g_test_add_func("/applications/terminal-error", terminalErrorTest);
 	g_test_add_func("/applications/terminal-current", terminalCurrentTest);
 	g_test_add_func("/applications/icon-theme", iconThemeTest);
+	g_test_add_func("/applications/icon-search", iconSearchTest);
 	WMInitializeApplication("applicationDefaultsTest", &argc, argv);
 	g_test_add_func("/applications/dialog", dialogTest);
 	result = g_test_run();

@@ -113,6 +113,7 @@ wmapplications_LDADD = $(WPrefs_LDADD) @GIO_LIBS@
 
 check_PROGRAMS = font_controls_test window_handling_test icons_test paths_test configurations_test keyboard_shortcuts_test hot_corner_test mouse_settings_test expert_test font_simple_test menu_test appearance_test wallpaper_test monitor_layout_test autostart_test application_defaults_test
 application_defaults_test_SOURCES = application_defaults_test.c ApplicationDefaults.c ApplicationDefaults.h PanelLayout.c PanelLayout.h \
+	../src/icon_search.c ../src/icon_search.h \
 	../src/desktop_icons.c ../src/desktop_icons.h
 application_defaults_test_CPPFLAGS = $(AM_CPPFLAGS) @GIO_CFLAGS@
 application_defaults_test_LDADD = $(wmapplications_LDADD)

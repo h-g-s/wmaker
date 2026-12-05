@@ -23,6 +23,9 @@
 #include "defaults.h"
 #include "keybind.h"
 #include "appicon.h"
+#include "icon_search.h"
+
+#define FindIcon(file, size) wFindIcon(wPreferences.icon_path, (file), (size), wPreferences.use_gtk_icon_theme)
 
 #define M_QUICK 1
 

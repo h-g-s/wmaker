@@ -39,6 +39,7 @@
 		"#pkgdatadir#/Pixmaps",
 		"#pixmapdir#"
 	);
+	UseGTKIconTheme = YES;
 	ColormapMode = auto;
 	AutoFocus = YES;
 	RaiseDelay = 0;

@@ -468,7 +468,7 @@ static int showIconFor(WMScreen *scrPtr, InspectorPanel *panel, const char *wm_i
 		WMSetTextFieldText(panel->fileText, file);
 
 	if (file) {
-		path = FindImage(wPreferences.icon_path, file);
+		path = FindIcon(file, wPreferences.icon_size);
 
 		if (!path) {
 			char *buf;

@@ -386,7 +386,7 @@ char *get_icon_filename(const char *winstance, const char *wclass, const char *c
 
 	/* Check if the file really exists in the disk */
 	if (file_name)
-		file_path = FindImage(wPreferences.icon_path, file_name);
+		file_path = FindIcon(file_name, wPreferences.icon_size);
 	else
 		file_path = NULL;
 
@@ -397,7 +397,7 @@ char *get_icon_filename(const char *winstance, const char *wclass, const char *c
 		file_name = wDefaultGetIconFile(winstance, wclass, False);
 
 		if (file_name) {
-			file_path = FindImage(wPreferences.icon_path, file_name);
+			file_path = FindIcon(file_name, wPreferences.icon_size);
 			if (!file_path)
 				wwarning(_("icon \"%s\" doesn't exist, check your config files"), file_name);
 
@@ -447,7 +447,7 @@ char *get_default_image_path(void)
 	/* Get the default icon */
 	file = wDefaultGetIconFile(NULL, NULL, True);
 	if (file)
-		path = FindImage(wPreferences.icon_path, file);
+		path = FindIcon(file, wPreferences.icon_size);
 
 	return path;
 }

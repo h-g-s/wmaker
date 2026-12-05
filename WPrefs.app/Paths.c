@@ -44,6 +44,9 @@ typedef struct _Panel {
 	WMList *icoL;
 	WMButton *icoaB;
 	WMButton *icorB;
+#ifdef HAVE_GIO
+	WMButton *themeB;
+#endif
 
 	WMColor *red;
 	WMColor *black;
@@ -72,6 +75,10 @@ static void showData(_Panel * panel)
 	WMPropList *array, *val;
 	int i;
 
+#ifdef HAVE_GIO
+	WMSetButtonSelected(panel->themeB, !GetObjectForKey("UseGTKIconTheme") ||
+			    GetBoolForKey("UseGTKIconTheme"));
+#endif
 	array = GetObjectForKey("IconPath");
 	if (!array || !WMIsPLArray(array)) {
 		if (array)
@@ -205,6 +212,9 @@ static void storeData(_Panel * panel)
 	int i;
 	char *p;
 
+#ifdef HAVE_GIO
+	SetBoolForKey(WMGetButtonSelected(panel->themeB), "UseGTKIconTheme");
+#endif
 	list = WMCreatePLArray(NULL, NULL);
 	for (i = 0; i < WMGetListNumberOfRows(panel->icoL); i++) {
 		p = WMGetListItem(panel->icoL, i)->text;
@@ -248,6 +258,13 @@ static WMSize createPathPage(_Panel *panel, const char *title, int identifier,
 	WMHangData(*list, panel);
 	WMPackBoxSubview(column, *list, wmksize(listWidth + WMGetScrollerWidth(WMGetListScroller(*list)),
 					     rowHeight * 8 + 4), True, 10);
+#ifdef HAVE_GIO
+	if (identifier == 0) {
+		panel->themeB = WMCreateSwitchButton(column);
+		WMSetButtonText(panel->themeB, _("Also search the GTK icon theme"));
+		WMPackBoxSubview(column, panel->themeB, WMGetButtonPreferredSize(panel->themeB), False, 8);
+	}
+#endif
 	actions = WMCreateBox(column);
 	WMSetBoxHorizontal(actions, True);
 	spacer = WMCreateBox(actions);

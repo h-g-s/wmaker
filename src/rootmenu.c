@@ -1572,7 +1572,7 @@ static WPixmap *loadMenuIcon(WScreen *scr, const char *name)
 
 	if (!name || !*name)
 		return NULL;
-	path = wfindfile(wPreferences.icon_path, name);
+	path = FindIcon(name, size);
 	if (!path) {
 		wwarning(_("could not find menu icon \"%s\""), name);
 		return NULL;
