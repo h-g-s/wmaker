@@ -67,6 +67,7 @@
 #include "defaults.h"
 #include "properties.h"
 #include "dialog.h"
+#include "icon_browser_cache.h"
 #include "wmspec.h"
 #include "event.h"
 #include "switchmenu.h"
@@ -760,6 +761,7 @@ void StartUp(Bool defaultScreenOnly)
 	if (!wPreferences.flags.noupdates)
 		WMAddTimerHandler(3000, wDefaultsCheckDomains, NULL);
 #endif
+	wIconBrowserSchedulePreload();
 
 }
 

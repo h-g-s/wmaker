@@ -39,6 +39,10 @@ wmaker_SOURCES = 	\
 	desktop_icons.h \
 	icon_search.c \
 	icon_search.h \
+	icon_catalog.c \
+	icon_catalog.h \
+	icon_browser_cache.c \
+	icon_browser_cache.h \
 	dockedapp.c \
 	dockedapp.h \
 	dock.h \
@@ -201,7 +205,9 @@ am__v_CHKOPTS_  = $(am__v_CHKOPTS_$(AM_DEFAULT_VERBOSITY))
 am__v_CHKOPTS_0 = @echo "  CHK      $@" ;
 am__v_CHKOPTS_1 =
 
-check_PROGRAMS = randr_hotplug_test winoverview_navigation_test autostart_name_test desktop_entry_test xdnd_quote_test
+check_PROGRAMS = randr_hotplug_test winoverview_navigation_test autostart_name_test desktop_entry_test xdnd_quote_test icon_catalog_test
+icon_catalog_test_SOURCES = icon_catalog_test.c icon_catalog.c icon_catalog.h
+icon_catalog_test_LDADD = $(wmaker_LDADD)
 xdnd_quote_test_SOURCES = xdnd_quote_test.c
 xdnd_quote_test_LDADD = $(wmaker_LDADD)
 desktop_entry_test_SOURCES = desktop_entry_test.c desktop_entry.c desktop_entry.h
@@ -223,15 +229,17 @@ check-local: defaults-callbacks-static defaults-callbacks-dynamic $(check_PROGRA
 	./autostart_name_test
 	./desktop_entry_test
 	./xdnd_quote_test
+	./icon_catalog_test
 	$(MAKE) -C "$(top_builddir)/util" wmmenugen
 	python3 "$(srcdir)/menu_icon_test.py" ./wmaker || test $$? -eq 77
+	python3 "$(srcdir)/icon_chooser_test.py" ./wmaker || test $$? -eq 77
 	python3 "$(srcdir)/desktop_dock_test.py" ./wmaker || test $$? -eq 77
 	python3 "$(srcdir)/command_shortcuts_test.py" ./wmaker || test $$? -eq 77
 	python3 "$(srcdir)/autostart_test.py" ./wmaker || test $$? -eq 77
 	python3 "$(srcdir)/icon_preview_test.py" ./wmaker || test $$? -eq 77
 	WM_TEST_NO_COMPOSITE=1 python3 "$(srcdir)/icon_preview_test.py" ./wmaker || test $$? -eq 77
 
-EXTRA_DIST += menu_icon_test.py desktop_dock_test.py command_shortcuts_test.py autostart_test.py icon_preview_test.py
+EXTRA_DIST += menu_icon_test.py icon_chooser_test.py desktop_dock_test.py command_shortcuts_test.py autostart_test.py icon_preview_test.py
 
 # Check that the callback functions used to load the configuration match
 # the type of the variable where the value will be stored

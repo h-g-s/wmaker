@@ -9,6 +9,7 @@
 
 typedef struct {
 	char *path;
+	char *context;
 	int distance;
 	GHashTable *files;
 } IconDirectory;
@@ -40,6 +41,7 @@ static void freeIconDirectory(gpointer data)
 	IconDirectory *directory = data;
 
 	g_free(directory->path);
+	g_free(directory->context);
 	if (directory->files)
 		g_hash_table_unref(directory->files);
 	g_free(directory);
@@ -133,6 +135,7 @@ static void addThemeDirectories(WMDesktopIcons *lookup, IconTheme *theme, GKeyFi
 			IconDirectory *directory = g_new0(IconDirectory, 1);
 
 			directory->path = g_build_filename(g_ptr_array_index(roots, j), directories[i], NULL);
+			directory->context = g_key_file_get_string(index, directories[i], "Context", NULL);
 			directory->distance = MAX(MAX(minimum - lookup->size, lookup->size - maximum), 0);
 			g_ptr_array_add(theme->directories, directory);
 		}
@@ -269,6 +272,15 @@ static char *findNamedIcon(WMDesktopIcons *lookup, const char *name)
 	return path;
 }
 
+static void freeDirectoryInfo(gpointer data)
+{
+	WMDesktopIconDirectory *directory = data;
+
+	g_free(directory->path);
+	g_free(directory->context);
+	g_free(directory);
+}
+
 static void collectDirectories(WMDesktopIcons *lookup, const char *name, GHashTable *visited, GPtrArray *paths)
 {
 	IconTheme *theme;
@@ -284,25 +296,57 @@ static void collectDirectories(WMDesktopIcons *lookup, const char *name, GHashTa
 		if (!g_file_test(directory->path, G_FILE_TEST_IS_DIR))
 			continue;
 		for (unsigned int j = 0; j < paths->len; j++)
-			if (strcmp(g_ptr_array_index(paths, j), directory->path) == 0) {
+			if (strcmp(((WMDesktopIconDirectory *)g_ptr_array_index(paths, j))->path, directory->path) == 0) {
 				found = TRUE;
 				break;
 			}
-		if (!found)
-			g_ptr_array_add(paths, g_strdup(directory->path));
+		if (!found) {
+			WMDesktopIconDirectory *info = g_new0(WMDesktopIconDirectory, 1);
+
+			info->path = g_strdup(directory->path);
+			info->context = g_strdup(directory->context);
+			g_ptr_array_add(paths, info);
+		}
 	}
 	for (unsigned int i = 0; theme->inherits && theme->inherits[i]; i++)
 		collectDirectories(lookup, theme->inherits[i], visited, paths);
 }
 
-GPtrArray *wDesktopIconsDirectories(WMDesktopIcons *lookup)
+GPtrArray *wDesktopIconsDirectoryInfo(WMDesktopIcons *lookup)
 {
-	GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+	GPtrArray *paths = g_ptr_array_new_with_free_func(freeDirectoryInfo);
 	GHashTable *visited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 
 	collectDirectories(lookup, lookup->name, visited, paths);
 	collectDirectories(lookup, "hicolor", visited, paths);
 	g_hash_table_unref(visited);
+	return paths;
+}
+
+GPtrArray *wDesktopIconsDirectories(WMDesktopIcons *lookup)
+{
+	GPtrArray *info = wDesktopIconsDirectoryInfo(lookup);
+	GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+
+	for (unsigned int i = 0; i < info->len; i++) {
+		WMDesktopIconDirectory *directory = g_ptr_array_index(info, i);
+
+		g_ptr_array_add(paths, g_strdup(directory->path));
+	}
+	g_ptr_array_unref(info);
+	return paths;
+}
+
+GPtrArray *wDesktopIconsFallbackDirectories(WMDesktopIcons *lookup)
+{
+	GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+
+	for (unsigned int i = 0; i < lookup->fallbacks->len; i++) {
+		IconDirectory *directory = g_ptr_array_index(lookup->fallbacks, i);
+
+		if (g_file_test(directory->path, G_FILE_TEST_IS_DIR))
+			g_ptr_array_add(paths, g_strdup(directory->path));
+	}
 	return paths;
 }
 

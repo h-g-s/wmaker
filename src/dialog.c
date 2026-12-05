@@ -63,6 +63,7 @@
 #include "actions.h"
 #include "xinerama.h"
 #include "desktop_icons.h"
+#include "icon_browser_cache.h"
 
 
 static WMPoint getCenter(WScreen * scr, int width, int height)
@@ -570,15 +571,31 @@ typedef struct IconPanel {
 
 	WMLabel *dirLabel;
 	WMLabel *iconLabel;
+	WMLabel *categoryLabel;
+	WMLabel *statusLabel;
 
 	WMList *dirList;
 	WMList *iconList;
+	WMList *categoryList;
+	WMTextField *searchField;
 	WMFont *normalfont;
+	WIconBrowserIndex *index;
+	WMArray *results;
+	WMHashTable *disabledCategories;
+	WIconCatalogItem *selected;
+	int selectedIndex;
+	int columns;
+	int tileWidth;
+	int tileHeight;
+	int thumbSize;
+	int lastCount;
+	WMHandlerID refreshTimer;
+	WMHandlerID filterTimer;
+	WMHandlerID thumbnailTimer;
 #ifdef HAVE_GIO
 	GPtrArray *themeDirectories;
+	WMDesktopIcons *themeIcons;
 #endif
-
-	WMButton *previewButton;
 
 	WMLabel *iconView;
 
@@ -592,59 +609,50 @@ typedef struct IconPanel {
 #endif
 	short done;
 	short result;
-	short preview;
 } IconPanel;
 
-static void listPixmaps(WScreen *scr, WMList *lPtr, const char *path)
+typedef struct {
+	WIconCatalogItem *item;
+	char *path;
+} IconResult;
+
+static void freeIconResult(void *data)
 {
-	struct dirent *dentry;
-	DIR *dir;
-	char pbuf[PATH_MAX + 16];
-	char *apath;
-	IconPanel *panel = WMGetHangedData(lPtr);
+	IconResult *result = data;
 
-	panel->preview = False;
+	wfree(result->path);
+	wfree(result);
+}
 
-	apath = wexpandpath(path);
-	dir = opendir(apath);
+static WIconSource *selectedIconSource(IconPanel *panel)
+{
+	WMListItem *item = WMGetListSelectedItem(panel->dirList);
 
-	if (!dir) {
-		wfree(apath);
-		snprintf(pbuf, sizeof(pbuf),
-		         _("Could not open directory \"%s\":\n%s"),
-		         path, strerror(errno));
-		wMessageDialog(scr, _("Error"), pbuf, _("OK"), NULL, NULL);
-		return;
+	return item ? item->clientData : NULL;
+}
+
+static const char *iconResultPath(IconPanel *panel, IconResult *result)
+{
+	if (result->path)
+		return result->path;
+#ifdef HAVE_GIO
+	if (!selectedIconSource(panel) && result->item->source->themed && panel->themeIcons) {
+		GIcon *icon = g_themed_icon_new(result->item->stem);
+		const char *path = wDesktopIconsResolve(panel->themeIcons, icon);
+
+		if (path)
+			result->path = wstrdup(path);
+		g_object_unref(icon);
 	}
+#endif
+	if (!result->path) {
+		const char *directory = result->item->source->path;
+		size_t length = strlen(directory) + strlen(result->item->name) + 2;
 
-	/* list contents in the column */
-	while ((dentry = readdir(dir))) {
-		struct stat statb;
-
-		if (strcmp(dentry->d_name, ".") == 0 || strcmp(dentry->d_name, "..") == 0)
-			continue;
-
-		if (wstrlcpy(pbuf, apath, sizeof(pbuf)) >= sizeof(pbuf) ||
-		    wstrlcat(pbuf, "/", sizeof(pbuf)) >= sizeof(pbuf) ||
-		    wstrlcat(pbuf, dentry->d_name, sizeof(pbuf)) >= sizeof(pbuf)) {
-			wwarning(_("full path for file \"%s\" in \"%s\" is longer than %d bytes, skipped"),
-			         dentry->d_name, path, (int) (sizeof(pbuf) - 1) );
-			continue;
-		}
-
-		if (stat(pbuf, &statb) < 0)
-			continue;
-
-		if (statb.st_mode & (S_IRUSR | S_IRGRP | S_IROTH)
-		    && statb.st_mode & (S_IFREG | S_IFLNK)) {
-			WMAddListItem(lPtr, dentry->d_name);
-		}
+		result->path = wmalloc(length);
+		snprintf(result->path, length, "%s/%s", directory, result->item->name);
 	}
-	WMSortListItems(lPtr);
-
-	closedir(dir);
-	wfree(apath);
-	panel->preview = True;
+	return result->path;
 }
 
 static void setViewedImage(IconPanel *panel, const char *file)
@@ -676,276 +684,397 @@ static void setViewedImage(IconPanel *panel, const char *file)
 	}
 }
 
+static void thumbnailStep(void *data);
+static void selectIcon(IconPanel *panel, int index);
+
+static void scheduleThumbnails(IconPanel *panel)
+{
+	if (!panel->thumbnailTimer)
+		panel->thumbnailTimer = WMAddTimerHandler(1, thumbnailStep, panel);
+}
+
+static void refreshIconRows(IconPanel *panel)
+{
+	int width = WMWidgetWidth(panel->iconList) - WMGetScrollerWidth(WMGetListScroller(panel->iconList)) - 2;
+	int count = WMGetArrayItemCount(panel->results);
+	int top = WMGetListPosition(panel->iconList);
+
+	panel->columns = WMAX(1, width / panel->tileWidth);
+	WMClearList(panel->iconList);
+	for (int i = 0; i < (count + panel->columns - 1) / panel->columns; i++)
+		WMAddListItem(panel->iconList, "");
+	WMSetListPosition(panel->iconList, top);
+	if (panel->selectedIndex >= 0)
+		WMSelectListItem(panel->iconList, panel->selectedIndex / panel->columns);
+	WMRedisplayWidget(panel->iconList);
+	scheduleThumbnails(panel);
+}
+
+static void filterIcons(IconPanel *panel)
+{
+	char *query = WMGetTextFieldText(panel->searchField);
+	WMArray *matches = wIconCatalogFilter(wIconBrowserIndexCatalog(panel->index),
+					      selectedIconSource(panel), query, panel->disabledCategories);
+	WMArray *results = WMCreateArrayWithDestructor(256, freeIconResult);
+	int selected = -1;
+	char status[128];
+
+	wfree(query);
+	for (int i = 0; i < WMGetArrayItemCount(matches); i++) {
+		WIconCatalogItem *item = WMGetFromArray(matches, i);
+		IconResult *result = wmalloc(sizeof(*result));
+
+		result->item = item;
+		WMAddToArray(results, result);
+		if (item == panel->selected)
+			selected = i;
+	}
+	WMFreeArray(matches);
+	if (panel->results)
+		WMFreeArray(panel->results);
+	panel->results = results;
+	panel->selectedIndex = selected;
+	if (selected < 0) {
+		panel->selected = NULL;
+		WMSetButtonEnabled(panel->okButton, False);
+		WMSetLabelImage(panel->iconView, NULL);
+		WMSetTextFieldText(panel->fileField, "");
+	}
+	snprintf(status, sizeof(status), wIconBrowserIndexComplete(panel->index)
+		 ? _("Icons: %d") : _("Searching folders... %d icons"), WMGetArrayItemCount(results));
+	WMSetLabelText(panel->statusLabel, status);
+	refreshIconRows(panel);
+}
+
+static void refreshTimer(void *data)
+{
+	IconPanel *panel = data;
+	int count = wIconCatalogCount(wIconBrowserIndexCatalog(panel->index));
+
+	panel->refreshTimer = NULL;
+	if (count != panel->lastCount || wIconBrowserIndexComplete(panel->index)) {
+		panel->lastCount = count;
+		filterIcons(panel);
+	}
+	if (!wIconBrowserIndexComplete(panel->index))
+		panel->refreshTimer = WMAddTimerHandler(250, refreshTimer, panel);
+}
+
+static void filterTimer(void *data)
+{
+	IconPanel *panel = data;
+
+	panel->filterTimer = NULL;
+	filterIcons(panel);
+}
+
+static void searchChanged(void *data, WMNotification *notification)
+{
+	IconPanel *panel = data;
+
+	(void)notification;
+	panel->selected = NULL;
+	panel->selectedIndex = -1;
+	WMSetButtonEnabled(panel->okButton, False);
+	if (panel->filterTimer)
+		WMDeleteTimerHandler(panel->filterTimer);
+	panel->filterTimer = WMAddTimerHandler(120, filterTimer, panel);
+}
+
+static void iconListResized(void *data, WMNotification *notification)
+{
+	IconPanel *panel = data;
+	int width = WMWidgetWidth(panel->iconList) - WMGetScrollerWidth(WMGetListScroller(panel->iconList)) - 2;
+
+	(void)notification;
+	if (panel->results && WMAX(1, width / panel->tileWidth) != panel->columns)
+		refreshIconRows(panel);
+}
+
+static void searchKeyEvent(XEvent *event, void *data)
+{
+	IconPanel *panel = data;
+	KeySym key = XLookupKeysym(&event->xkey, 0);
+
+	if (key == XK_Escape)
+		WMPerformButtonClick(panel->cancelButton);
+	else if ((key == XK_Return || key == XK_KP_Enter) && panel->selected)
+		WMPerformButtonClick(panel->okButton);
+	else if (key == XK_Down && WMGetArrayItemCount(panel->results)) {
+		selectIcon(panel, 0);
+		WMSetFocusToWidget(panel->iconList);
+	}
+}
+
+static void focusSearch(XEvent *event, void *data)
+{
+	IconPanel *panel = data;
+
+	if (event->type == ButtonPress)
+		WMSetFocusToWidget(panel->searchField);
+}
+
+static void cancelKeyEvent(XEvent *event, void *data)
+{
+	IconPanel *panel = data;
+
+	if (event->type == KeyPress && XLookupKeysym(&event->xkey, 0) == XK_Escape)
+		WMPerformButtonClick(panel->cancelButton);
+}
+
+static const char *categoryLabel(const char *category)
+{
+	static const struct {
+		const char *name;
+		const char *label;
+	} labels[] = {
+		{ "Actions", N_("Actions") },
+		{ "Applications", N_("Applications") },
+		{ "Categories", N_("Categories") },
+		{ "Devices", N_("Devices") },
+		{ "Emblems", N_("Emblems") },
+		{ "MimeTypes", N_("File types") },
+		{ "Places", N_("Places") },
+		{ "Status", N_("Status") },
+		{ "Other", N_("Other") }
+	};
+
+	for (unsigned int i = 0; i < sizeof(labels) / sizeof(labels[0]); i++)
+		if (!strcmp(category, labels[i].name))
+			return _(labels[i].label);
+	return category;
+}
+
 static void listCallback(void *self, void *data)
 {
-	WMList *lPtr = (WMList *) self;
-	IconPanel *panel = (IconPanel *) data;
-	char *path;
+	IconPanel *panel = data;
+	WMList *list = self;
 
-	if (lPtr == panel->dirList) {
-		WMListItem *item = WMGetListSelectedItem(lPtr);
+	if (list == panel->categoryList) {
+		WMListItem *item = WMGetListSelectedItem(list);
+		const char *category;
+		char *text;
+		size_t length;
 
-		if (item == NULL)
+		if (!item)
 			return;
-		path = item->text;
-
-		WMSetTextFieldText(panel->fileField, path);
-
-		WMSetLabelImage(panel->iconView, NULL);
-
-		WMSetButtonEnabled(panel->okButton, False);
-
-		WMClearList(panel->iconList);
-		listPixmaps(panel->scr, panel->iconList, path);
-	} else {
-		char *tmp, *iconFile;
-		WMListItem *item = WMGetListSelectedItem(panel->dirList);
-
-		if (item == NULL)
-			return;
-		path = item->text;
-
-		item = WMGetListSelectedItem(panel->iconList);
-		if (item == NULL)
-			return;
-		iconFile = item->text;
-
-		tmp = wexpandpath(path);
-		path = wmalloc(strlen(tmp) + strlen(iconFile) + 4);
-		strcpy(path, tmp);
-		strcat(path, "/");
-		strcat(path, iconFile);
-		wfree(tmp);
-		WMSetTextFieldText(panel->fileField, path);
-		setViewedImage(panel, path);
-		wfree(path);
+		category = item->clientData;
+		if (WMHashGet(panel->disabledCategories, category))
+			WMHashRemove(panel->disabledCategories, category);
+		else
+			WMHashInsert(panel->disabledCategories, category, item);
+		length = strlen(categoryLabel(category)) + 5;
+		text = wmalloc(length);
+		snprintf(text, length, "[%c] %s", WMHashGet(panel->disabledCategories, category) ? ' ' : 'x',
+			 categoryLabel(category));
+		wfree(item->text);
+		item->text = text;
+		WMRedisplayWidget(list);
 	}
+	panel->selected = NULL;
+	panel->selectedIndex = -1;
+	filterIcons(panel);
+}
+
+static void categoryEvent(XEvent *event, void *data)
+{
+	IconPanel *panel = data;
+
+	if (event->type == ButtonRelease && event->xbutton.button == Button1 &&
+	    event->xbutton.x >= WMGetScrollerWidth(WMGetListScroller(panel->categoryList)) &&
+	    event->xbutton.y >= 2 &&
+	    WMGetListPosition(panel->categoryList) +
+		(event->xbutton.y - 2) / WMGetListItemHeight(panel->categoryList) ==
+		WMGetListSelectedItemRow(panel->categoryList))
+		listCallback(panel->categoryList, panel);
+	else if (event->type == KeyPress && XLookupKeysym(&event->xkey, 0) == XK_space)
+		listCallback(panel->categoryList, panel);
 }
 
 static void listIconPaths(IconPanel *panel)
 {
-	WMList *lPtr = panel->dirList;
-	char *paths;
-	char *path;
+	WMArray *sources = wIconCatalogSources(wIconBrowserIndexCatalog(panel->index));
+	WMHashTable *categories = WMCreateHashTable(WMStringHashCallbacks);
+	WMListItem *item;
 
-	paths = wstrdup(wPreferences.icon_path);
-
-	path = strtok(paths, ":");
-
-	while (path) {
-		char *tmp;
-
-		tmp = wexpandpath(path);
-		/* do not sort, because the order implies the order of
-		 * directories searched */
-		if (access(tmp, X_OK) == 0)
-			WMAddListItem(lPtr, path);
-		wfree(tmp);
-		path = strtok(NULL, ":");
-	}
-
-	wfree(paths);
+	item = WMAddListItem(panel->dirList, _("All icon sources"));
+	item->clientData = NULL;
 #ifdef HAVE_GIO
-	if (wPreferences.use_gtk_icon_theme) {
-		WMDesktopIcons *icons = wDesktopIconsCreate(NULL, wPreferences.icon_size, NULL, NULL);
-
-		panel->themeDirectories = wDesktopIconsDirectories(icons);
-		wDesktopIconsDestroy(icons);
-		for (unsigned int i = 0; i < panel->themeDirectories->len; i++)
-			WMAddListItem(lPtr, g_ptr_array_index(panel->themeDirectories, i));
-	}
+	panel->themeDirectories = g_ptr_array_new_with_free_func(g_free);
 #endif
+	for (int i = 0; i < WMGetArrayItemCount(sources); i++) {
+		WIconSource *source = WMGetFromArray(sources, i);
+		char *text;
+		size_t length;
+
+		if (source->exists && access(source->path, X_OK) == 0) {
+			item = WMAddListItem(panel->dirList, source->path);
+			item->clientData = source;
+#ifdef HAVE_GIO
+			if (source->themed)
+				g_ptr_array_add(panel->themeDirectories, g_strdup(source->path));
+#endif
+		}
+		if (WMHashGet(categories, source->category))
+			continue;
+		WMHashInsert(categories, source->category, source);
+		length = strlen(categoryLabel(source->category)) + 5;
+		text = wmalloc(length);
+		snprintf(text, length, "[x] %s", categoryLabel(source->category));
+		item = WMAddListItem(panel->categoryList, text);
+		item->clientData = source->category;
+		wfree(text);
+	}
+	WMFreeHashTable(categories);
+	WMSelectListItem(panel->dirList, 0);
 }
 
-static void drawIconProc(WMList * lPtr, int index, Drawable d, char *text, int state, WMRect * rect)
+static void selectIcon(IconPanel *panel, int index)
 {
-	IconPanel *panel = WMGetHangedData(lPtr);
-	WScreen *scr = panel->scr;
-	GC gc = scr->draw_gc;
-	GC copygc = scr->copy_gc;
-	char *file, *dirfile;
-	WMPixmap *pixmap;
-	WMColor *back;
-	WMSize size;
-	WMScreen *wmscr = WMWidgetScreen(panel->win);
-	RColor color;
-	int x, y, width, height, len;
+	IconResult *result;
 
-	/* Parameter not used, but tell the compiler that it is ok */
-	(void) index;
-
-	if (!panel->preview)
+	if (index < 0 || index >= WMGetArrayItemCount(panel->results))
 		return;
-
-	x = rect->pos.x;
-	y = rect->pos.y;
-	width = rect->size.width;
-	height = rect->size.height;
-
-	back = (state & WLDSSelected) ? scr->white : scr->gray;
-
-	dirfile = wexpandpath(WMGetListSelectedItem(panel->dirList)->text);
-	len = strlen(dirfile) + strlen(text) + 4;
-	file = wmalloc(len);
-	snprintf(file, len, "%s/%s", dirfile, text);
-	wfree(dirfile);
-
-	color.red = WMRedComponentOfColor(back) >> 8;
-	color.green = WMGreenComponentOfColor(back) >> 8;
-	color.blue = WMBlueComponentOfColor(back) >> 8;
-	color.alpha = WMGetColorAlpha(back) >> 8;
-
-	pixmap = WMCreateScaledBlendedPixmapFromFile(wmscr, file, &color, width - 2, height - 2);
-	wfree(file);
-
-	if (!pixmap) {
-		/*WMRemoveListItem(lPtr, index); */
-		return;
-	}
-
-	XFillRectangle(dpy, d, WMColorGC(back), x, y, width, height);
-
-	XSetClipMask(dpy, gc, None);
-	/*XDrawRectangle(dpy, d, WMColorGC(white), x+5, y+5, width-10, 54); */
-	XDrawLine(dpy, d, WMColorGC(scr->white), x, y + height - 1, x + width, y + height - 1);
-
-	size = WMGetPixmapSize(pixmap);
-
-	XSetClipMask(dpy, copygc, WMGetPixmapMaskXID(pixmap));
-	XSetClipOrigin(dpy, copygc, x + (width - size.width) / 2, y + 2);
-	XCopyArea(dpy, WMGetPixmapXID(pixmap), d, copygc, 0, 0,
-		  size.width > 100 ? 100 : size.width, size.height > 64 ? 64 : size.height,
-		  x + (width - size.width) / 2, y + 2);
-
-	{
-		int i, j;
-		int fheight = WMFontHeight(panel->normalfont);
-		int tlen = strlen(text);
-		int twidth = WMWidthOfString(panel->normalfont, text, tlen);
-		int ofx, ofy;
-
-		ofx = x + (width - twidth) / 2;
-		ofy = y + height - 4 - fheight;
-
-		for (i = -1; i < 2; i++)
-			for (j = -1; j < 2; j++)
-				WMDrawString(wmscr, d, scr->white, panel->normalfont,
-					     ofx + i, ofy + j, text, tlen);
-
-		WMDrawString(wmscr, d, scr->black, panel->normalfont, ofx, ofy, text, tlen);
-	}
-
-	WMReleasePixmap(pixmap);
-	/* I hope it is better to do not use cache / on my box it is fast nuff */
-	XFlush(dpy);
+	result = WMGetFromArray(panel->results, index);
+	panel->selected = result->item;
+	panel->selectedIndex = index;
+	WMSelectListItem(panel->iconList, index / panel->columns);
+	WMSetTextFieldText(panel->fileField, iconResultPath(panel, result));
+	setViewedImage(panel, result->path);
+	WMRedisplayWidget(panel->iconList);
 }
 
-static void buttonCallback(void *self, void *clientData)
+static void thumbnailStep(void *data)
 {
-	WMButton *bPtr = (WMButton *) self;
-	IconPanel *panel = (IconPanel *) clientData;
+	IconPanel *panel = data;
+	int first = WMGetListPosition(panel->iconList) * panel->columns;
+	int rows = WMWidgetHeight(panel->iconList) / panel->tileHeight + 2;
+	int last = WMIN(WMGetArrayItemCount(panel->results), first + rows * panel->columns);
+	int redraw = 0;
 
-	if (bPtr == panel->okButton) {
+	panel->thumbnailTimer = NULL;
+	for (int i = first; i < last; i++) {
+		IconResult *result = WMGetFromArray(panel->results, i);
+		WMPixmap *pixmap;
+		int unresolved = !result->path;
+		const char *path = iconResultPath(panel, result);
+
+		if (!wIconBrowserThumbnail(WMWidgetScreen(panel->win), path, panel->thumbSize, 0, &pixmap)) {
+			wIconBrowserThumbnail(WMWidgetScreen(panel->win), path, panel->thumbSize, 1, &pixmap);
+			WMRedisplayWidget(panel->iconList);
+			scheduleThumbnails(panel);
+			return;
+		}
+		redraw |= unresolved;
+	}
+	if (redraw)
+		WMRedisplayWidget(panel->iconList);
+}
+
+static void drawIconProc(WMList *list, int row, Drawable d, char *text, int state, WMRect *rect)
+{
+	IconPanel *panel = WMGetHangedData(list);
+	WMScreen *screen = WMWidgetScreen(panel->win);
+	int width = rect->size.width / panel->columns;
+
+	(void)text;
+	(void)state;
+	XFillRectangle(dpy, d, WMColorGC(panel->scr->gray), 0, 0, rect->size.width, rect->size.height);
+	for (int column = 0; column < panel->columns; column++) {
+		int index = row * panel->columns + column;
+		IconResult *result;
+		WMPixmap *pixmap = NULL;
+		const char *name;
+		int x = column * width, length, textWidth;
+
+		if (index >= WMGetArrayItemCount(panel->results))
+			break;
+		result = WMGetFromArray(panel->results, index);
+		if (index == panel->selectedIndex)
+			XFillRectangle(dpy, d, WMColorGC(panel->scr->white), x, 0, width, rect->size.height);
+		if (!result->path || !wIconBrowserThumbnail(screen, result->path, panel->thumbSize, 0, &pixmap))
+			scheduleThumbnails(panel);
+		if (pixmap) {
+			WMSize size = WMGetPixmapSize(pixmap);
+
+			WMDrawPixmap(pixmap, d, x + (width - size.width) / 2,
+				     (panel->thumbSize - size.height) / 2 + 3);
+		}
+		name = result->item->source->themed ? result->item->stem : result->item->name;
+		length = strlen(name);
+		while (length > 0 && WMWidthOfString(panel->normalfont, name, length) > width - 8) {
+			do
+				length--;
+			while (length > 0 && ((unsigned char)name[length] & 0xc0) == 0x80);
+		}
+		textWidth = WMWidthOfString(panel->normalfont, name, length);
+		WMDrawString(screen, d, panel->scr->black, panel->normalfont,
+			     x + (width - textWidth) / 2, panel->thumbSize + 6, name, length);
+	}
+}
+
+static void iconListEvent(XEvent *event, void *data)
+{
+	IconPanel *panel = data;
+
+	if (event->type == ButtonRelease && event->xbutton.button == Button1) {
+		int offset = WMGetScrollerWidth(WMGetListScroller(panel->iconList)) - 1;
+		int width = WMWidgetWidth(panel->iconList) - offset - 2;
+		int row = WMGetListPosition(panel->iconList) + (event->xbutton.y - 2) / panel->tileHeight;
+		int column;
+
+		if (event->xbutton.x < offset || event->xbutton.y < 2)
+			return;
+		column = (event->xbutton.x - offset) / WMAX(1, width / panel->columns);
+		if (column < panel->columns)
+			selectIcon(panel, row * panel->columns + column);
+	} else if (event->type == KeyPress) {
+		KeySym key = XLookupKeysym(&event->xkey, 0);
+		int index = panel->selectedIndex;
+		int count = WMGetArrayItemCount(panel->results);
+
+		if (key == XK_Escape) {
+			WMPerformButtonClick(panel->cancelButton);
+			return;
+		}
+		if (!count)
+			return;
+		if (index < 0)
+			index = 0;
+		else if (key == XK_Left)
+			index--;
+		else if (key == XK_Right)
+			index++;
+		else if (key == XK_Up)
+			index -= panel->columns;
+		else if (key == XK_Down)
+			index += panel->columns;
+		else if (key == XK_Home)
+			index = 0;
+		else if (key == XK_End)
+			index = count - 1;
+		else if (key == XK_Return || key == XK_KP_Enter) {
+			WMPerformButtonClick(panel->okButton);
+			return;
+		} else
+			return;
+		index = WMAX(0, WMIN(index, count - 1));
+		selectIcon(panel, index);
+		WMSetListPosition(panel->iconList, WMAX(0, index / panel->columns - 1));
+		WMRedisplayWidget(panel->iconList);
+	}
+}
+
+static void buttonCallback(void *self, void *data)
+{
+	IconPanel *panel = data;
+
+	if (self == panel->okButton && panel->selected) {
 		panel->done = True;
 		panel->result = True;
-	} else if (bPtr == panel->cancelButton) {
+	} else if (self == panel->cancelButton) {
 		panel->done = True;
 		panel->result = False;
-	} else if (bPtr == panel->previewButton) {
-	/**** Previewer ****/
-		WMSetButtonEnabled(bPtr, False);
-		WMSetListUserDrawItemHeight(panel->iconList, WMAX(68, WMFontHeight(panel->normalfont) + 4));
-		WMSetListUserDrawProc(panel->iconList, drawIconProc);
-		WMRedisplayWidget(panel->iconList);
-		/* for draw proc to access screen/gc */
-	/*** end preview ***/
-	}
-#if 0
-	else if (bPtr == panel->chooseButton) {
-		WMOpenPanel *op;
-
-		op = WMCreateOpenPanel(WMWidgetScreen(bPtr));
-
-		if (WMRunModalFilePanelForDirectory(op, NULL, "/usr/local", NULL, NULL)) {
-			char *path;
-			path = WMGetFilePanelFile(op);
-			WMSetTextFieldText(panel->fileField, path);
-			setViewedImage(panel, path);
-			wfree(path);
-		}
-		WMDestroyFilePanel(op);
-	}
-#endif
-}
-
-static void keyPressHandler(XEvent * event, void *data)
-{
-	IconPanel *panel = (IconPanel *) data;
-	char buffer[32];
-	KeySym ksym;
-	int iidx;
-	int didx;
-	int item = 0;
-	WMList *list = NULL;
-
-	if (event->type == KeyRelease)
-		return;
-
-	buffer[0] = 0;
-	XLookupString(&event->xkey, buffer, sizeof(buffer), &ksym, NULL);
-
-	iidx = WMGetListSelectedItemRow(panel->iconList);
-	didx = WMGetListSelectedItemRow(panel->dirList);
-
-	switch (ksym) {
-	case XK_Up:
-		if (iidx > 0)
-			item = iidx - 1;
-		else
-			item = iidx;
-		list = panel->iconList;
-		break;
-	case XK_Down:
-		if (iidx < WMGetListNumberOfRows(panel->iconList) - 1)
-			item = iidx + 1;
-		else
-			item = iidx;
-		list = panel->iconList;
-		break;
-	case XK_Home:
-		item = 0;
-		list = panel->iconList;
-		break;
-	case XK_End:
-		item = WMGetListNumberOfRows(panel->iconList) - 1;
-		list = panel->iconList;
-		break;
-	case XK_Next:
-		if (didx < WMGetListNumberOfRows(panel->dirList) - 1)
-			item = didx + 1;
-		else
-			item = didx;
-		list = panel->dirList;
-		break;
-	case XK_Prior:
-		if (didx > 0)
-			item = didx - 1;
-		else
-			item = 0;
-		list = panel->dirList;
-		break;
-	case XK_Return:
-		WMPerformButtonClick(panel->okButton);
-		break;
-	case XK_Escape:
-		WMPerformButtonClick(panel->cancelButton);
-		break;
-	}
-
-	if (list) {
-		WMSelectListItem(list, item);
-		WMSetListPosition(list, item - 5);
-		listCallback(list, panel);
 	}
 }
 
@@ -959,13 +1088,22 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	Bool result;
 	int wmScaleWidth, wmScaleHeight;
 	int pwidth, pheight;
-	int padding, spacing, em, listWidth;
-	WMBox *column, *columns, *directories, *icons, *preview, *fileRow, *buttons;
+	int padding, spacing, em, listWidth, fontHeight;
+	WMBox *column, *columns, *directories, *icons, *preview, *fileRow, *buttons, *searchRow;
+	WMLabel *searchLabel;
 	WMSize size, buttonSize, cancelSize, maximum;
 
 	panel = wmalloc(sizeof(IconPanel));
 
 	panel->scr = scr;
+	panel->index = wIconBrowserIndexAcquire();
+	panel->disabledCategories = WMCreateHashTable(WMStringHashCallbacks);
+	panel->selectedIndex = -1;
+	panel->lastCount = -1;
+#ifdef HAVE_GIO
+	if (wPreferences.use_gtk_icon_theme)
+		panel->themeIcons = wDesktopIconsCreate(NULL, wPreferences.icon_size, NULL, NULL);
+#endif
 
 	panel->win = WMCreateWindow(scr->wmscreen, "iconChooser");
 	WMGetScaleBaseFromSystemFont(scr->wmscreen, &wmScaleWidth, &wmScaleHeight);
@@ -974,17 +1112,28 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	maximum = wGetDialogMaximumSize(scr, padding);
 	column = WMCreateBox(panel->win);
 	WMSetBoxBorderWidth(column, padding);
+	searchRow = WMCreateBox(column);
+	WMSetBoxHorizontal(searchRow, True);
+	searchLabel = WMCreateLabel(searchRow);
+	WMSetLabelText(searchLabel, _("Search:"));
+	WMPackBoxSubview(searchRow, searchLabel, WMGetLabelPreferredSize(searchLabel), False, spacing);
+	panel->searchField = WMCreateTextField(searchRow);
+	WMPackBoxSubview(searchRow, panel->searchField, WMGetTextFieldPreferredSize(panel->searchField, 30), True, 0);
+	WMPackBoxSubview(column, searchRow, WMGetBoxMinimumSize(searchRow), False, padding);
+	WMMapSubwidgets(searchRow);
 	columns = WMCreateBox(column);
 	WMSetBoxHorizontal(columns, True);
 	directories = WMCreateBox(columns);
 	icons = WMCreateBox(columns);
 	preview = WMCreateBox(columns);
 
-	WMCreateEventHandler(WMWidgetView(panel->win), KeyPressMask | KeyReleaseMask, keyPressHandler, panel);
-
 	boldFont = WMDefaultBoldSystemFont(scr->wmscreen);
 	panel->normalfont = WMDefaultSystemFont(scr->wmscreen);
 	em = WMWidthOfString(panel->normalfont, "M", 1);
+	fontHeight = WMFontHeight(panel->normalfont);
+	panel->thumbSize = WMAX(32, fontHeight * 3);
+	panel->tileWidth = WMAX(panel->thumbSize + 12, 9 * em);
+	panel->tileHeight = panel->thumbSize + fontHeight + 12;
 
 	panel->dirLabel = WMCreateLabel(directories);
 	WMSetLabelText(panel->dirLabel, _("Directories"));
@@ -1020,30 +1169,44 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 
 	panel->dirList = WMCreateList(directories);
 	WMSetListAction(panel->dirList, listCallback, panel);
+	panel->categoryLabel = WMCreateLabel(directories);
+	WMSetLabelText(panel->categoryLabel, _("Categories (click to toggle)"));
+	panel->categoryList = WMCreateList(directories);
+	WMCreateEventHandler(WMWidgetView(panel->categoryList), ButtonReleaseMask | KeyPressMask,
+			     categoryEvent, panel);
 	panel->iconList = WMCreateList(icons);
-	WMSetListAction(panel->iconList, listCallback, panel);
 	WMHangData(panel->iconList, panel);
-
-	panel->previewButton = WMCreateCommandButton(preview);
-	WMSetButtonText(panel->previewButton, _("Preview"));
-	WMSetButtonAction(panel->previewButton, buttonCallback, panel);
+	WMSetListUserDrawItemHeight(panel->iconList, panel->tileHeight);
+	WMSetListUserDrawProc(panel->iconList, drawIconProc);
+	WMCreateEventHandler(WMWidgetView(panel->iconList), ButtonReleaseMask | KeyPressMask, iconListEvent, panel);
+	WMCreateEventHandler(WMWidgetView(panel->searchField), KeyPressMask, searchKeyEvent, panel);
+	WMCreateEventHandler(WMWidgetView(panel->searchField), ButtonPressMask, focusSearch, panel);
+	WMCreateEventHandler(WMWidgetView(panel->dirList), KeyPressMask, cancelKeyEvent, panel);
+	WMCreateEventHandler(WMWidgetView(panel->categoryList), KeyPressMask, cancelKeyEvent, panel);
+	WMSetViewNotifySizeChanges(WMWidgetView(panel->iconList), True);
+	WMAddNotificationObserver(iconListResized, panel, WMViewSizeDidChangeNotification,
+				  WMWidgetView(panel->iconList));
 
 	panel->iconView = WMCreateLabel(preview);
 	WMSetLabelImagePosition(panel->iconView, WIPOverlaps);
 	WMSetLabelRelief(panel->iconView, WRSunken);
 	WMSetLabelTextAlignment(panel->iconView, WACenter);
 	WMSetLabelWraps(panel->iconView, True);
-	size = WMGetButtonPreferredSize(panel->previewButton);
-	buttonSize.width = buttonSize.height = WMAX(WMScaleX(75), size.width);
+	buttonSize.width = buttonSize.height = WMAX(WMScaleX(75), 5 * fontHeight);
 	WMPackBoxSubview(preview, panel->iconView, buttonSize, False, spacing);
-	WMPackBoxSubview(preview, panel->previewButton, size, False, 0);
 	listWidth = WMAX(0, (int)maximum.width - 4 * padding - (int)buttonSize.width);
 	WMPackBoxSubview(directories, panel->dirList,
-			 wmksize(WMAX(12 * em, WMIN(30 * em, listWidth * 30 / 56)),
-				 8 * WMGetListItemHeight(panel->dirList) + 4), True, 0);
+			 wmksize(WMAX(12 * em, WMIN(24 * em, listWidth * 24 / 66)),
+				 6 * WMGetListItemHeight(panel->dirList) + 4), True, spacing);
+	WMPackBoxSubview(directories, panel->categoryLabel,
+			 WMGetLabelPreferredSize(panel->categoryLabel), False, spacing);
+	WMPackBoxSubview(directories, panel->categoryList,
+			 wmksize(12 * em, 6 * WMGetListItemHeight(panel->categoryList) + 4), True, 0);
 	WMPackBoxSubview(icons, panel->iconList,
-			 wmksize(WMAX(12 * em, WMIN(26 * em, listWidth * 26 / 56)),
-				 8 * WMGetListItemHeight(panel->iconList) + 4), True, 0);
+			 wmksize(WMAX(2 * panel->tileWidth, WMIN(42 * em, listWidth * 42 / 66)),
+				 4 * panel->tileHeight + 4), True, spacing);
+	panel->statusLabel = WMCreateLabel(icons);
+	WMPackBoxSubview(icons, panel->statusLabel, wmksize(12 * em, fontHeight + 6), False, 0);
 	WMPackBoxSubview(columns, directories, WMGetBoxMinimumSize(directories), True, padding);
 	WMPackBoxSubview(columns, icons, WMGetBoxMinimumSize(icons), True, padding);
 	WMPackBoxSubview(columns, preview, WMGetBoxMinimumSize(preview), False, 0);
@@ -1145,12 +1308,15 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 
 	/* put icon paths in the list */
 	listIconPaths(panel);
+	WMAddNotificationObserver(searchChanged, panel, WMTextDidChangeNotification, panel->searchField);
+	filterIcons(panel);
+	panel->refreshTimer = WMAddTimerHandler(250, refreshTimer, panel);
 
 	WMMapWidget(panel->win);
 
 	wWindowMap(wwin);
 	wSetFocusTo(scr, wwin);
-	WMSetFocusToWidget(panel->dirList);
+	WMSetFocusToWidget(panel->searchField);
 
 	while (!panel->done) {
 		XEvent event;
@@ -1161,44 +1327,46 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 
 	if (panel->result) {
 		char *defaultPath, *wantedPath, *selectedName = NULL;
+		const char *name = panel->selected->name;
 
-		/* check if the file the user selected is not the one that
-		 * would be loaded by default with the current search path */
-		*file = WMGetListSelectedItem(panel->iconList)->text;
-		if (**file == 0) {
-			wfree(*file);
-			*file = NULL;
-		} else {
-			wantedPath = WMGetTextFieldText(panel->fileField);
+		wantedPath = WMGetTextFieldText(panel->fileField);
 #ifdef HAVE_GIO
+		if (panel->selected->source->themed)
 			selectedName = wThemeIconName(panel->themeDirectories,
-						      WMGetListSelectedItem(panel->dirList)->text, *file,
+						      panel->selected->source->path, name,
 						      wPreferences.icon_path, wPreferences.icon_size);
 #endif
-			if (selectedName) {
-				*file = selectedName;
-			} else if ((defaultPath = FindIcon(*file, wPreferences.icon_size))) {
-				/* if the file is not the default, use full path */
-				if (strcmp(wantedPath, defaultPath) != 0) {
-					*file = wstrdup(wantedPath);
-				} else {
-					*file = wstrdup(*file);
-				}
-				wfree(defaultPath);
-			} else
-				*file = wstrdup(wantedPath);
-			wfree(wantedPath);
-		}
+		if (selectedName)
+			*file = selectedName;
+		else if ((defaultPath = FindIcon(name, wPreferences.icon_size))) {
+			*file = wstrdup(strcmp(wantedPath, defaultPath) ? wantedPath : name);
+			wfree(defaultPath);
+		} else
+			*file = wstrdup(wantedPath);
+		wfree(wantedPath);
 	} else {
 		*file = NULL;
 	}
 
 	result = panel->result;
 
+	if (panel->refreshTimer)
+		WMDeleteTimerHandler(panel->refreshTimer);
+	if (panel->filterTimer)
+		WMDeleteTimerHandler(panel->filterTimer);
+	if (panel->thumbnailTimer)
+		WMDeleteTimerHandler(panel->thumbnailTimer);
+	WMRemoveNotificationObserver(panel);
+	if (panel->results)
+		WMFreeArray(panel->results);
+	WMFreeHashTable(panel->disabledCategories);
+	wIconBrowserIndexRelease(panel->index);
 	WMReleaseFont(panel->normalfont);
 #ifdef HAVE_GIO
 	if (panel->themeDirectories)
 		g_ptr_array_unref(panel->themeDirectories);
+	if (panel->themeIcons)
+		wDesktopIconsDestroy(panel->themeIcons);
 #endif
 
 	WMUnmapWidget(panel->win);
