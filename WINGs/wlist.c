@@ -49,6 +49,7 @@ typedef struct W_List {
 		unsigned int buttonPressed:1;
 		unsigned int buttonWasPressed:1;
 		unsigned int focused:1;
+		unsigned int userNavigation:1;
 	} flags;
 } List;
 
@@ -296,6 +297,11 @@ void WMSetListUserDrawItemHeight(WMList * lPtr, unsigned short height)
 	updateDoubleBufferPixmap(lPtr);
 
 	updateGeometry(lPtr);
+}
+
+void W_SetListUserHandlesNavigation(WMList *lPtr, Bool flag)
+{
+	lPtr->flags.userNavigation = flag != 0;
 }
 
 void WMClearList(WMList * lPtr)
@@ -1249,6 +1255,14 @@ static void handleActionEvents(XEvent * event, void *data)
 			W_MoveFocus(lPtr->view, ksym == XK_ISO_Left_Tab || (event->xkey.state & ShiftMask));
 			break;
 		}
+
+		if (lPtr->flags.userNavigation &&
+		    (ksym == XK_Up || ksym == XK_Down || ksym == XK_Left || ksym == XK_Right ||
+		     ksym == XK_Home || ksym == XK_End || ksym == XK_Page_Up || ksym == XK_Page_Down ||
+		     ksym == XK_KP_Up || ksym == XK_KP_Down || ksym == XK_KP_Left || ksym == XK_KP_Right ||
+		     ksym == XK_KP_Home || ksym == XK_KP_End ||
+		     ksym == XK_KP_Page_Up || ksym == XK_KP_Page_Down))
+			break;
 
 		/* let the owner (a browser) or the window (a panel's default and cancel keys) see these */
 		if (ksym == XK_Return || ksym == XK_KP_Enter || ksym == XK_Escape

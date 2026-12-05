@@ -61,10 +61,16 @@ def main():
         places = theme / "16" / "places"
         apps.mkdir(parents=True)
         places.mkdir(parents=True)
+        extra_categories = ("Actions", "Devices", "Status", "Categories", "Emblems", "MimeTypes")
+        for category in extra_categories:
+            (theme / "16" / category).mkdir()
         (theme / "index.theme").write_text(
-            "[Icon Theme]\nName=TestTheme\nDirectories=16/apps,16/places\n"
+            "[Icon Theme]\nName=TestTheme\nDirectories=16/apps,16/places," +
+            ",".join("16/" + category for category in extra_categories) + "\n"
             "[16/apps]\nSize=16\nType=Fixed\nContext=Applications\n"
-            "[16/places]\nSize=16\nType=Fixed\nContext=Places\n")
+            "[16/places]\nSize=16\nType=Fixed\nContext=Places\n" +
+            "".join(f"[16/{category}]\nSize=16\nType=Fixed\nContext={category}\n"
+                    for category in extra_categories))
         xpm(apps / "app-needle.xpm", "#00ff00")
         xpm(places / "place-needle.xpm", "#0000ff", transparent=True)
         gtk = root / "config" / "gtk-4.0"
@@ -122,6 +128,14 @@ def main():
                 offset = ((top - 1) * 1024 + left - 1) * 3
                 return image[offset:offset + 3] == b"\xae\xaa\xae"
 
+            def preview_has_blue(chooser):
+                image = capture()
+                x, y = chooser[0] + 760, chooser[1] + 70
+                pixels = b"".join(image[(row * 1024 + x) * 3:(row * 1024 + x + 85) * 3]
+                                  for row in range(y, y + 90))
+                return sum(pixels[i] < 5 and pixels[i + 1] < 5 and pixels[i + 2] > 240
+                           for i in range(0, len(pixels), 3)) >= 100
+
             def open_chooser():
                 run("xdotool", "mousemove", "250", "250", "mousedown", "3", "sleep", "0.3",
                     "mousemove", "250", "330", "sleep", "0.2", "mouseup", "3")
@@ -165,6 +179,14 @@ def main():
                 run("xdotool", "key", "space")
                 wait_for(lambda: colors(chooser) == all_colors - {b"\x00\xff\x00"},
                          "space did not re-enable Places")
+                run("xdotool", "key", *(["Down"] * len(extra_categories)))
+                run("xdotool", "key", *(["Up"] * len(extra_categories)))
+                run("xdotool", "key", "space")
+                wait_for(lambda: colors(chooser) == {b"\xff\x00\x00"},
+                         "scrolled category checkbox lost keyboard focus")
+                run("xdotool", "key", "space")
+                wait_for(lambda: colors(chooser) == all_colors - {b"\x00\xff\x00"},
+                         "scrolled category checkbox did not toggle back")
                 run("xdotool", "mousemove", str(chooser[0] + 120), str(chooser[1] + 50),
                     "sleep", "0.2", "click", "1", "sleep", "0.2", "key", "End",
                     "BackSpace", "BackSpace", "BackSpace", "BackSpace", "BackSpace", "BackSpace")
@@ -179,17 +201,20 @@ def main():
                 search(chooser, "needle")
                 wait_for(lambda: colors(chooser) == {b"\xff\xff\x00", b"\x00\xff\x00", b"\x00\x00\xff"},
                          "reopened chooser did not refresh the changed thumbnail")
-                run("xdotool", "key", "End", "BackSpace", "BackSpace", "BackSpace",
-                    "BackSpace", "BackSpace", "BackSpace")
-                run("xdotool", "type", "--clearmodifiers", "place")
-                wait_for(lambda: colors(chooser) == {b"\x00\x00\xff"}, "theme icon search failed")
-                run("xdotool", "mousemove", str(chooser[0] + 360), str(chooser[1] + 130),
-                    "sleep", "0.2", "click", "1", "sleep", "0.2", "key", "Return")
+                run("xdotool", "key", "Down", "sleep", "0.3", "key", "End")
+                wait_for(lambda: preview_has_blue(chooser), "End did not select the last preview")
+                run("xdotool", "key", "Return")
                 wait_for(lambda: not chooser_geometry(), "selected icon was not accepted")
                 attributes = defaults / "WMWindowAttributes"
                 wait_for(lambda: attributes.exists() and "place-needle" in attributes.read_text(),
                          "selected theme icon name was not saved")
                 assert str(places) not in attributes.read_text()
+                chooser = open_chooser()
+                search(chooser, "place")
+                wait_for(lambda: colors(chooser) == {b"\x00\x00\xff"}, "theme icon search failed")
+                run("xdotool", "mousemove", str(chooser[0] + 360), str(chooser[1] + 130),
+                    "sleep", "0.2", "click", "1", "sleep", "0.2", "key", "Return")
+                wait_for(lambda: not chooser_geometry(), "mouse-selected icon was not accepted")
                 assert manager.poll() is None
         finally:
             stop(client)

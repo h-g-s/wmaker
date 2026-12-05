@@ -377,6 +377,7 @@ typedef struct W_TextField WMTextField;
 typedef struct W_Scroller WMScroller;
 typedef struct W_ScrollView WMScrollView;
 typedef struct W_List WMList;
+typedef struct W_IconGrid WMIconGrid;
 typedef struct W_Browser WMBrowser;
 typedef struct W_PopUpButton WMPopUpButton;
 typedef struct W_ProgressIndicator WMProgressIndicator;
@@ -498,6 +499,10 @@ typedef void WMAction2(void *self, void *clientData);
 /* delegate method like stuff */
 typedef void WMListDrawProc(WMList *lPtr, int index, Drawable d, char *text,
                             int state, WMRect *rect);
+
+typedef void WMIconGridDrawProc(WMIconGrid *grid, int index, Drawable drawable,
+			       WMRect *rect, Bool selected, void *data);
+typedef void WMIconGridAction(WMIconGrid *grid, int index, void *data);
 
 
 /*
@@ -1314,6 +1319,19 @@ Bool WMListAllowsEmptySelection(WMList *lPtr);
 
 extern const char *WMListDidScrollNotification;
 extern const char *WMListSelectionDidChangeNotification;
+
+/* A virtualized grid backed by a scrollable list. The caller owns its model.
+ * Draw receives a tile rectangle in drawable coordinates; action reports user
+ * selections only. Destroying the list destroys the grid. The list's hanged
+ * data and drawing/navigation handlers are reserved for the grid. */
+WMIconGrid *WMCreateIconGrid(WMWidget *parent, int tileWidth, int tileHeight,
+			     WMIconGridDrawProc *draw, WMIconGridAction *action, void *data);
+WMList *WMGetIconGridList(WMIconGrid *grid);
+void WMSetIconGridItems(WMIconGrid *grid, int count, int selected);
+void WMSelectIconGridItem(WMIconGrid *grid, int index);
+int WMGetIconGridSelectedItem(WMIconGrid *grid);
+/* The range [first, last) includes the visible rows and one extra row. */
+void WMGetIconGridVisibleRange(WMIconGrid *grid, int *first, int *last);
 
 /* ---[ WINGs/wbrowser.c ]------------------------------------------------ */
 

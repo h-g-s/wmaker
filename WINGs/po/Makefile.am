@@ -50,6 +50,7 @@ POTFILES += \
 	$(top_srcdir)/WINGs/wfontpanel.c \
 	$(top_srcdir)/WINGs/widgets.c \
 	$(top_srcdir)/WINGs/winputmethod.c \
+	$(top_srcdir)/WINGs/wicongrid.c \
 	$(top_srcdir)/WINGs/wlabel.c \
 	$(top_srcdir)/WINGs/wlist.c \
 	$(top_srcdir)/WINGs/wmenuitem.c \

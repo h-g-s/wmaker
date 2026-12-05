@@ -576,7 +576,10 @@ typedef struct IconPanel {
 
 	WMList *dirList;
 	WMList *iconList;
-	WMList *categoryList;
+	WMIconGrid *iconGrid;
+	WMScrollView *categoryScroll;
+	WMBox *categoryBox;
+	WMArray *categoryButtons;
 	WMTextField *searchField;
 	WMFont *normalfont;
 	WIconBrowserIndex *index;
@@ -584,7 +587,6 @@ typedef struct IconPanel {
 	WMHashTable *disabledCategories;
 	WIconCatalogItem *selected;
 	int selectedIndex;
-	int columns;
 	int tileWidth;
 	int tileHeight;
 	int thumbSize;
@@ -615,6 +617,11 @@ typedef struct {
 	WIconCatalogItem *item;
 	char *path;
 } IconResult;
+
+typedef struct {
+	IconPanel *panel;
+	WMButton *button;
+} CategoryButton;
 
 static void freeIconResult(void *data)
 {
@@ -695,18 +702,9 @@ static void scheduleThumbnails(IconPanel *panel)
 
 static void refreshIconRows(IconPanel *panel)
 {
-	int width = WMWidgetWidth(panel->iconList) - WMGetScrollerWidth(WMGetListScroller(panel->iconList)) - 2;
 	int count = WMGetArrayItemCount(panel->results);
-	int top = WMGetListPosition(panel->iconList);
 
-	panel->columns = WMAX(1, width / panel->tileWidth);
-	WMClearList(panel->iconList);
-	for (int i = 0; i < (count + panel->columns - 1) / panel->columns; i++)
-		WMAddListItem(panel->iconList, "");
-	WMSetListPosition(panel->iconList, top);
-	if (panel->selectedIndex >= 0)
-		WMSelectListItem(panel->iconList, panel->selectedIndex / panel->columns);
-	WMRedisplayWidget(panel->iconList);
+	WMSetIconGridItems(panel->iconGrid, count, panel->selectedIndex);
 	scheduleThumbnails(panel);
 }
 
@@ -781,16 +779,6 @@ static void searchChanged(void *data, WMNotification *notification)
 	panel->filterTimer = WMAddTimerHandler(120, filterTimer, panel);
 }
 
-static void iconListResized(void *data, WMNotification *notification)
-{
-	IconPanel *panel = data;
-	int width = WMWidgetWidth(panel->iconList) - WMGetScrollerWidth(WMGetListScroller(panel->iconList)) - 2;
-
-	(void)notification;
-	if (panel->results && WMAX(1, width / panel->tileWidth) != panel->columns)
-		refreshIconRows(panel);
-}
-
 static void searchKeyEvent(XEvent *event, void *data)
 {
 	IconPanel *panel = data;
@@ -848,47 +836,97 @@ static const char *categoryLabel(const char *category)
 static void listCallback(void *self, void *data)
 {
 	IconPanel *panel = data;
-	WMList *list = self;
 
-	if (list == panel->categoryList) {
-		WMListItem *item = WMGetListSelectedItem(list);
-		const char *category;
-		char *text;
-		size_t length;
-
-		if (!item)
-			return;
-		category = item->clientData;
-		if (WMHashGet(panel->disabledCategories, category))
-			WMHashRemove(panel->disabledCategories, category);
-		else
-			WMHashInsert(panel->disabledCategories, category, item);
-		length = strlen(categoryLabel(category)) + 5;
-		text = wmalloc(length);
-		snprintf(text, length, "[%c] %s", WMHashGet(panel->disabledCategories, category) ? ' ' : 'x',
-			 categoryLabel(category));
-		wfree(item->text);
-		item->text = text;
-		WMRedisplayWidget(list);
-	}
+	(void)self;
 	panel->selected = NULL;
 	panel->selectedIndex = -1;
 	filterIcons(panel);
 }
 
-static void categoryEvent(XEvent *event, void *data)
+static void categoryChanged(void *self, void *data)
 {
 	IconPanel *panel = data;
+	WMButton *button = self;
+	const char *category = WMGetHangedData(button);
 
-	if (event->type == ButtonRelease && event->xbutton.button == Button1 &&
-	    event->xbutton.x >= WMGetScrollerWidth(WMGetListScroller(panel->categoryList)) &&
-	    event->xbutton.y >= 2 &&
-	    WMGetListPosition(panel->categoryList) +
-		(event->xbutton.y - 2) / WMGetListItemHeight(panel->categoryList) ==
-		WMGetListSelectedItemRow(panel->categoryList))
-		listCallback(panel->categoryList, panel);
-	else if (event->type == KeyPress && XLookupKeysym(&event->xkey, 0) == XK_space)
-		listCallback(panel->categoryList, panel);
+	if (WMGetButtonSelected(button))
+		WMHashRemove(panel->disabledCategories, category);
+	else
+		WMHashInsert(panel->disabledCategories, category, button);
+	listCallback(self, data);
+}
+
+static void categoryResized(void *data, WMNotification *notification)
+{
+	IconPanel *panel = data;
+	WMRect visible = WMGetScrollViewVisibleRect(panel->categoryScroll);
+	WMSize minimum = WMGetBoxMinimumSize(panel->categoryBox);
+
+	(void)notification;
+	WMResizeWidget(panel->categoryBox, WMAX(1, visible.size.width),
+		       WMAX(visible.size.height, minimum.height));
+}
+
+static void scrollCategories(IconPanel *panel, int top)
+{
+	WMRect visible = WMGetScrollViewVisibleRect(panel->categoryScroll);
+	int maxTop = WMAX(0, (int)WMWidgetHeight(panel->categoryBox) - (int)visible.size.height);
+
+	top = WMAX(0, WMIN(maxTop, top));
+	if (top != visible.pos.y)
+		WMScrollViewScrollPoint(panel->categoryScroll, wmkpoint(0, top));
+}
+
+static void categoryEvent(XEvent *event, void *data)
+{
+	CategoryButton *entry = data;
+	IconPanel *panel = entry->panel;
+	WMButton *button = entry->button;
+	WMRect visible = WMGetScrollViewVisibleRect(panel->categoryScroll);
+	int top = visible.pos.y;
+
+	for (int i = 0; i < WMGetArrayItemCount(panel->categoryButtons); i++) {
+		CategoryButton *candidate = WMGetFromArray(panel->categoryButtons, i);
+
+		if (candidate == entry) {
+			if (event->type == KeyPress) {
+				KeySym key = XLookupKeysym(&event->xkey, 0);
+				int next = key == XK_Down ? i + 1 : key == XK_Up ? i - 1 : i;
+
+				if (key == XK_Escape)
+					WMPerformButtonClick(panel->cancelButton);
+				if (next != i && next >= 0 && next < WMGetArrayItemCount(panel->categoryButtons)) {
+					CategoryButton *target = WMGetFromArray(panel->categoryButtons, next);
+
+					button = target->button;
+					WMSetFocusToWidget(button);
+				}
+			}
+			break;
+		}
+	}
+	if (button && (event->type == FocusIn || event->type == KeyPress)) {
+		int y = WMGetViewPosition(WMWidgetView(button)).y;
+
+		if (y < top)
+			top = y;
+		else if (y + (int)WMWidgetHeight(button) > top + (int)visible.size.height)
+			top = y + WMWidgetHeight(button) - visible.size.height;
+	} else if (event->type == ButtonPress &&
+		   (event->xbutton.button == Button4 || event->xbutton.button == Button5)) {
+		top += (event->xbutton.button == Button4 ? -1 : 1) * WMAX(1, (int)visible.size.height / 3);
+	}
+	scrollCategories(panel, top);
+}
+
+static void categoryScrollEvent(XEvent *event, void *data)
+{
+	IconPanel *panel = data;
+	WMRect visible = WMGetScrollViewVisibleRect(panel->categoryScroll);
+
+	if (event->xbutton.button == Button4 || event->xbutton.button == Button5)
+		scrollCategories(panel, visible.pos.y + (event->xbutton.button == Button4 ? -1 : 1) *
+				 WMAX(1, (int)visible.size.height / 3));
 }
 
 static void listIconPaths(IconPanel *panel)
@@ -904,8 +942,8 @@ static void listIconPaths(IconPanel *panel)
 #endif
 	for (int i = 0; i < WMGetArrayItemCount(sources); i++) {
 		WIconSource *source = WMGetFromArray(sources, i);
-		char *text;
-		size_t length;
+		WMButton *button;
+		CategoryButton *entry;
 
 		if (source->exists && access(source->path, X_OK) == 0) {
 			item = WMAddListItem(panel->dirList, source->path);
@@ -918,14 +956,24 @@ static void listIconPaths(IconPanel *panel)
 		if (WMHashGet(categories, source->category))
 			continue;
 		WMHashInsert(categories, source->category, source);
-		length = strlen(categoryLabel(source->category)) + 5;
-		text = wmalloc(length);
-		snprintf(text, length, "[x] %s", categoryLabel(source->category));
-		item = WMAddListItem(panel->categoryList, text);
-		item->clientData = source->category;
-		wfree(text);
+		button = WMCreateSwitchButton(panel->categoryBox);
+		WMSetButtonText(button, categoryLabel(source->category));
+		WMSetButtonSelected(button, True);
+		WMHangData(button, source->category);
+		WMSetButtonAction(button, categoryChanged, panel);
+		entry = wmalloc(sizeof(*entry));
+		entry->panel = panel;
+		entry->button = button;
+		WMCreateEventHandler(WMWidgetView(button), FocusChangeMask | KeyPressMask | ButtonPressMask,
+				     categoryEvent, entry);
+		WMPackBoxSubview(panel->categoryBox, button, WMGetButtonPreferredSize(button), False, 0);
+		WMAddToArray(panel->categoryButtons, entry);
+		WMRealizeWidget(button);
 	}
 	WMFreeHashTable(categories);
+	categoryResized(panel, NULL);
+	WMMapSubwidgets(panel->categoryBox);
+	WMMapWidget(panel->categoryBox);
 	WMSelectListItem(panel->dirList, 0);
 }
 
@@ -938,21 +986,20 @@ static void selectIcon(IconPanel *panel, int index)
 	result = WMGetFromArray(panel->results, index);
 	panel->selected = result->item;
 	panel->selectedIndex = index;
-	WMSelectListItem(panel->iconList, index / panel->columns);
+	if (WMGetIconGridSelectedItem(panel->iconGrid) != index)
+		WMSelectIconGridItem(panel->iconGrid, index);
 	WMSetTextFieldText(panel->fileField, iconResultPath(panel, result));
 	setViewedImage(panel, result->path);
-	WMRedisplayWidget(panel->iconList);
 }
 
 static void thumbnailStep(void *data)
 {
 	IconPanel *panel = data;
-	int first = WMGetListPosition(panel->iconList) * panel->columns;
-	int rows = WMWidgetHeight(panel->iconList) / panel->tileHeight + 2;
-	int last = WMIN(WMGetArrayItemCount(panel->results), first + rows * panel->columns);
+	int first, last;
 	int redraw = 0;
 
 	panel->thumbnailTimer = NULL;
+	WMGetIconGridVisibleRange(panel->iconGrid, &first, &last);
 	for (int i = first; i < last; i++) {
 		IconResult *result = WMGetFromArray(panel->results, i);
 		WMPixmap *pixmap;
@@ -971,98 +1018,55 @@ static void thumbnailStep(void *data)
 		WMRedisplayWidget(panel->iconList);
 }
 
-static void drawIconProc(WMList *list, int row, Drawable d, char *text, int state, WMRect *rect)
+static void drawIconProc(WMIconGrid *grid, int index, Drawable d, WMRect *rect, Bool selected, void *data)
 {
-	IconPanel *panel = WMGetHangedData(list);
+	IconPanel *panel = data;
 	WMScreen *screen = WMWidgetScreen(panel->win);
-	int width = rect->size.width / panel->columns;
+	IconResult *result = WMGetFromArray(panel->results, index);
+	WMPixmap *pixmap = NULL;
+	const char *name;
+	int x = rect->pos.x, width = rect->size.width, length, textWidth;
 
-	(void)text;
-	(void)state;
-	XFillRectangle(dpy, d, WMColorGC(panel->scr->gray), 0, 0, rect->size.width, rect->size.height);
-	for (int column = 0; column < panel->columns; column++) {
-		int index = row * panel->columns + column;
-		IconResult *result;
-		WMPixmap *pixmap = NULL;
-		const char *name;
-		int x = column * width, length, textWidth;
+	(void)grid;
+	if (selected)
+		XFillRectangle(dpy, d, WMColorGC(panel->scr->white), x, 0, width, rect->size.height);
+	if (!result->path || !wIconBrowserThumbnail(screen, result->path, panel->thumbSize, 0, &pixmap))
+		scheduleThumbnails(panel);
+	if (pixmap) {
+		WMSize size = WMGetPixmapSize(pixmap);
 
-		if (index >= WMGetArrayItemCount(panel->results))
-			break;
-		result = WMGetFromArray(panel->results, index);
-		if (index == panel->selectedIndex)
-			XFillRectangle(dpy, d, WMColorGC(panel->scr->white), x, 0, width, rect->size.height);
-		if (!result->path || !wIconBrowserThumbnail(screen, result->path, panel->thumbSize, 0, &pixmap))
-			scheduleThumbnails(panel);
-		if (pixmap) {
-			WMSize size = WMGetPixmapSize(pixmap);
-
-			WMDrawPixmap(pixmap, d, x + (width - size.width) / 2,
-				     (panel->thumbSize - size.height) / 2 + 3);
-		}
-		name = result->item->source->themed ? result->item->stem : result->item->name;
-		length = strlen(name);
-		while (length > 0 && WMWidthOfString(panel->normalfont, name, length) > width - 8) {
-			do
-				length--;
-			while (length > 0 && ((unsigned char)name[length] & 0xc0) == 0x80);
-		}
-		textWidth = WMWidthOfString(panel->normalfont, name, length);
-		WMDrawString(screen, d, panel->scr->black, panel->normalfont,
-			     x + (width - textWidth) / 2, panel->thumbSize + 6, name, length);
+		WMDrawPixmap(pixmap, d, x + (width - size.width) / 2,
+			     (panel->thumbSize - size.height) / 2 + 3);
 	}
+	name = result->item->source->themed ? result->item->stem : result->item->name;
+	length = strlen(name);
+	while (length > 0 && WMWidthOfString(panel->normalfont, name, length) > width - 8) {
+		do
+			length--;
+		while (length > 0 && ((unsigned char)name[length] & 0xc0) == 0x80);
+	}
+	textWidth = WMWidthOfString(panel->normalfont, name, length);
+	WMDrawString(screen, d, panel->scr->black, panel->normalfont,
+		     x + (width - textWidth) / 2, panel->thumbSize + 6, name, length);
+}
+
+static void iconGridSelected(WMIconGrid *grid, int index, void *data)
+{
+	IconPanel *panel = data;
+
+	(void)grid;
+	selectIcon(panel, index);
 }
 
 static void iconListEvent(XEvent *event, void *data)
 {
 	IconPanel *panel = data;
+	KeySym key = XLookupKeysym(&event->xkey, 0);
 
-	if (event->type == ButtonRelease && event->xbutton.button == Button1) {
-		int offset = WMGetScrollerWidth(WMGetListScroller(panel->iconList)) - 1;
-		int width = WMWidgetWidth(panel->iconList) - offset - 2;
-		int row = WMGetListPosition(panel->iconList) + (event->xbutton.y - 2) / panel->tileHeight;
-		int column;
-
-		if (event->xbutton.x < offset || event->xbutton.y < 2)
-			return;
-		column = (event->xbutton.x - offset) / WMAX(1, width / panel->columns);
-		if (column < panel->columns)
-			selectIcon(panel, row * panel->columns + column);
-	} else if (event->type == KeyPress) {
-		KeySym key = XLookupKeysym(&event->xkey, 0);
-		int index = panel->selectedIndex;
-		int count = WMGetArrayItemCount(panel->results);
-
-		if (key == XK_Escape) {
-			WMPerformButtonClick(panel->cancelButton);
-			return;
-		}
-		if (!count)
-			return;
-		if (index < 0)
-			index = 0;
-		else if (key == XK_Left)
-			index--;
-		else if (key == XK_Right)
-			index++;
-		else if (key == XK_Up)
-			index -= panel->columns;
-		else if (key == XK_Down)
-			index += panel->columns;
-		else if (key == XK_Home)
-			index = 0;
-		else if (key == XK_End)
-			index = count - 1;
-		else if (key == XK_Return || key == XK_KP_Enter) {
-			WMPerformButtonClick(panel->okButton);
-			return;
-		} else
-			return;
-		index = WMAX(0, WMIN(index, count - 1));
-		selectIcon(panel, index);
-		WMSetListPosition(panel->iconList, WMAX(0, index / panel->columns - 1));
-		WMRedisplayWidget(panel->iconList);
-	}
+	if (key == XK_Escape)
+		WMPerformButtonClick(panel->cancelButton);
+	else if ((key == XK_Return || key == XK_KP_Enter) && panel->selected)
+		WMPerformButtonClick(panel->okButton);
 }
 
 static void buttonCallback(void *self, void *data)
@@ -1098,6 +1102,7 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	panel->scr = scr;
 	panel->index = wIconBrowserIndexAcquire();
 	panel->disabledCategories = WMCreateHashTable(WMStringHashCallbacks);
+	panel->categoryButtons = WMCreateArrayWithDestructor(8, wfree);
 	panel->selectedIndex = -1;
 	panel->lastCount = -1;
 #ifdef HAVE_GIO
@@ -1170,22 +1175,23 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	panel->dirList = WMCreateList(directories);
 	WMSetListAction(panel->dirList, listCallback, panel);
 	panel->categoryLabel = WMCreateLabel(directories);
-	WMSetLabelText(panel->categoryLabel, _("Categories (click to toggle)"));
-	panel->categoryList = WMCreateList(directories);
-	WMCreateEventHandler(WMWidgetView(panel->categoryList), ButtonReleaseMask | KeyPressMask,
-			     categoryEvent, panel);
-	panel->iconList = WMCreateList(icons);
-	WMHangData(panel->iconList, panel);
-	WMSetListUserDrawItemHeight(panel->iconList, panel->tileHeight);
-	WMSetListUserDrawProc(panel->iconList, drawIconProc);
-	WMCreateEventHandler(WMWidgetView(panel->iconList), ButtonReleaseMask | KeyPressMask, iconListEvent, panel);
+	WMSetLabelText(panel->categoryLabel, _("Categories"));
+	panel->categoryScroll = WMCreateScrollView(directories);
+	WMSetScrollViewRelief(panel->categoryScroll, WRSunken);
+	WMSetScrollViewHasVerticalScroller(panel->categoryScroll, True);
+	panel->categoryBox = WMCreateBox(directories);
+	WMSetScrollViewContentView(panel->categoryScroll, WMWidgetView(panel->categoryBox));
+	WMSetViewNotifySizeChanges(WMWidgetView(panel->categoryScroll), True);
+	WMAddNotificationObserver(categoryResized, panel, WMViewSizeDidChangeNotification,
+				  WMWidgetView(panel->categoryScroll));
+	WMCreateEventHandler(WMWidgetView(panel->categoryBox), ButtonPressMask, categoryScrollEvent, panel);
+	panel->iconGrid = WMCreateIconGrid(icons, panel->tileWidth, panel->tileHeight,
+					   drawIconProc, iconGridSelected, panel);
+	panel->iconList = WMGetIconGridList(panel->iconGrid);
+	WMCreateEventHandler(WMWidgetView(panel->iconList), KeyPressMask, iconListEvent, panel);
 	WMCreateEventHandler(WMWidgetView(panel->searchField), KeyPressMask, searchKeyEvent, panel);
 	WMCreateEventHandler(WMWidgetView(panel->searchField), ButtonPressMask, focusSearch, panel);
 	WMCreateEventHandler(WMWidgetView(panel->dirList), KeyPressMask, cancelKeyEvent, panel);
-	WMCreateEventHandler(WMWidgetView(panel->categoryList), KeyPressMask, cancelKeyEvent, panel);
-	WMSetViewNotifySizeChanges(WMWidgetView(panel->iconList), True);
-	WMAddNotificationObserver(iconListResized, panel, WMViewSizeDidChangeNotification,
-				  WMWidgetView(panel->iconList));
 
 	panel->iconView = WMCreateLabel(preview);
 	WMSetLabelImagePosition(panel->iconView, WIPOverlaps);
@@ -1200,8 +1206,8 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 				 6 * WMGetListItemHeight(panel->dirList) + 4), True, spacing);
 	WMPackBoxSubview(directories, panel->categoryLabel,
 			 WMGetLabelPreferredSize(panel->categoryLabel), False, spacing);
-	WMPackBoxSubview(directories, panel->categoryList,
-			 wmksize(12 * em, 6 * WMGetListItemHeight(panel->categoryList) + 4), True, 0);
+	WMPackBoxSubview(directories, panel->categoryScroll,
+			 wmksize(12 * em, 6 * (fontHeight + 4) + 4), True, 0);
 	WMPackBoxSubview(icons, panel->iconList,
 			 wmksize(WMAX(2 * panel->tileWidth, WMIN(42 * em, listWidth * 42 / 66)),
 				 4 * panel->tileHeight + 4), True, spacing);
@@ -1372,6 +1378,7 @@ Bool wIconChooserDialog(WScreen *scr, char **file, const char *instance, const c
 	WMUnmapWidget(panel->win);
 
 	WMDestroyWidget(panel->win);
+	WMFreeArray(panel->categoryButtons);
 
 	wUnmanageWindow(wwin, False, False);
 
