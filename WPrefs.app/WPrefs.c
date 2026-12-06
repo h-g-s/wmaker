@@ -43,16 +43,15 @@ typedef struct _WPrefs {
 
 	WMButton *saveBtn;
 	WMButton *closeBtn;
-	WMButton *undoBtn;
-	WMButton *undosBtn;
 
 	WMButton *balloonBtn;
 
 	WMFrame *banner;
 	WMScrollView *panelScroll;
-	WMLabel *nameL;
-	WMLabel *versionL;
+	WMBox *startup;
 	WMLabel *statusL;
+	WPrefsWindowLayout layout;
+	WMSize startupSize;
 
 	Panel *currentPanel;
 } _WPrefs;
@@ -144,38 +143,6 @@ static void save(WMWidget * w, void *data)
 	XFlush(WMScreenDisplay(WMWidgetScreen(w)));
 }
 
-static void undo(WMWidget * w, void *data)
-{
-	PanelRec *rec = (PanelRec *) WPrefs.currentPanel;
-
-	/* Parameter not used, but tell the compiler that it is ok */
-	(void) w;
-	(void) data;
-
-	if (!rec)
-		return;
-
-	if (rec->callbacks.undoChanges && (rec->callbacks.flags & INITIALIZED_PANEL)) {
-		(*rec->callbacks.undoChanges) (WPrefs.currentPanel);
-	}
-}
-
-static void undoAll(WMWidget * w, void *data)
-{
-	int i;
-
-	/* Parameter not used, but tell the compiler that it is ok */
-	(void) w;
-	(void) data;
-
-	for (i = 0; i < WPrefs.sectionCount; i++) {
-		PanelRec *rec = WMGetHangedData(WPrefs.sectionB[i]);
-
-		if (rec->callbacks.undoChanges && (rec->callbacks.flags & VISITED_PANEL))
-			(*rec->callbacks.undoChanges) ((Panel *) rec);
-	}
-}
-
 static void prepareForClose(void)
 {
 	int i;
@@ -208,17 +175,16 @@ static void createMainWindow(WMScreen * scr)
 {
 	WMScroller *scroller;
 	WMFont *font;
+	WMLabel *label;
+	WMSize statusSize, size;
 	char buffer[128];
 
 	WPrefs.win = WMCreateWindow(scr, "wprefs");
-	WMResizeWidget(WPrefs.win, 520, 390);
 	WMSetWindowTitle(WPrefs.win, _("Window Maker Preferences"));
 	WMSetWindowCloseAction(WPrefs.win, quit, NULL);
 	WMSetWindowMiniwindowTitle(WPrefs.win, _("Preferences"));
 
 	WPrefs.scrollV = WMCreateScrollView(WPrefs.win);
-	WMResizeWidget(WPrefs.scrollV, 500, 87);
-	WMMoveWidget(WPrefs.scrollV, 10, 10);
 	WMSetScrollViewRelief(WPrefs.scrollV, WRSunken);
 	WMSetScrollViewHasHorizontalScroller(WPrefs.scrollV, True);
 	WMSetScrollViewHasVerticalScroller(WPrefs.scrollV, False);
@@ -231,33 +197,15 @@ static void createMainWindow(WMScreen * scr)
 	WMSetScrollViewContentView(WPrefs.scrollV, WMWidgetView(WPrefs.buttonF));
 	WMResizeWidget(WPrefs.scrollV, 500, 64 + WMGetScrollerWidth(scroller) + 3);
 
-	WPrefs.undosBtn = WMCreateCommandButton(WPrefs.win);
-	WMResizeWidget(WPrefs.undosBtn, 90, 28);
-	WMMoveWidget(WPrefs.undosBtn, 135, 350);
-	WMSetButtonText(WPrefs.undosBtn, _("Revert Page"));
-	WMSetButtonAction(WPrefs.undosBtn, undo, NULL);
-
-	WPrefs.undoBtn = WMCreateCommandButton(WPrefs.win);
-	WMResizeWidget(WPrefs.undoBtn, 90, 28);
-	WMMoveWidget(WPrefs.undoBtn, 235, 350);
-	WMSetButtonText(WPrefs.undoBtn, _("Revert All"));
-	WMSetButtonAction(WPrefs.undoBtn, undoAll, NULL);
-
 	WPrefs.saveBtn = WMCreateCommandButton(WPrefs.win);
-	WMResizeWidget(WPrefs.saveBtn, 80, 28);
-	WMMoveWidget(WPrefs.saveBtn, 335, 350);
 	WMSetButtonText(WPrefs.saveBtn, _("Save"));
 	WMSetButtonAction(WPrefs.saveBtn, save, NULL);
 
 	WPrefs.closeBtn = WMCreateCommandButton(WPrefs.win);
-	WMResizeWidget(WPrefs.closeBtn, 80, 28);
-	WMMoveWidget(WPrefs.closeBtn, 425, 350);
 	WMSetButtonText(WPrefs.closeBtn, _("Close"));
 	WMSetButtonAction(WPrefs.closeBtn, quit, NULL);
 
 	WPrefs.balloonBtn = WMCreateSwitchButton(WPrefs.win);
-	WMResizeWidget(WPrefs.balloonBtn, 200, 28);
-	WMMoveWidget(WPrefs.balloonBtn, 15, 350);
 	WMSetButtonText(WPrefs.balloonBtn, _("Balloon Help"));
 	WMSetButtonAction(WPrefs.balloonBtn, toggleBalloons, NULL);
 	{
@@ -270,42 +218,46 @@ static void createMainWindow(WMScreen * scr)
 
 	/* banner */
 	WPrefs.panelScroll = WMCreateScrollView(WPrefs.win);
-	WMResizeWidget(WPrefs.panelScroll, 520, FRAME_HEIGHT);
-	WMMoveWidget(WPrefs.panelScroll, 0, FRAME_TOP);
 	WMSetScrollViewRelief(WPrefs.panelScroll, WRFlat);
 	WPrefs.banner = WMCreateFrame(WPrefs.win);
-	WMResizeWidget(WPrefs.banner, FRAME_WIDTH, FRAME_HEIGHT);
 	WMSetScrollViewContentView(WPrefs.panelScroll, WMWidgetView(WPrefs.banner));
 	WMSetFrameRelief(WPrefs.banner, WRFlat);
 
-	font = WMCreateFont(scr, "Lucida Sans,URW Gothic L,Times New Roman,serif"
-			    ":bold:pixelsize=26:antialias=true");
-	WPrefs.nameL = WMCreateLabel(WPrefs.banner);
-	WMSetLabelTextAlignment(WPrefs.nameL, WACenter);
-	WMResizeWidget(WPrefs.nameL, FRAME_WIDTH - 20, 60);
-	WMMoveWidget(WPrefs.nameL, 10, 50);
-	WMSetLabelFont(WPrefs.nameL, font);
-	WMSetLabelText(WPrefs.nameL, _("Window Maker Preferences"));
+	WPrefs.startup = WMCreateBox(WPrefs.banner);
+	WMSetBoxBorderWidth(WPrefs.startup, 12);
+	WMSetViewExpandsToParent(WMWidgetView(WPrefs.startup), 2, 2, 2, 2);
+	font = WMDefaultBoldSystemFont(scr);
+	label = WMCreateLabel(WPrefs.startup);
+	WMSetLabelTextAlignment(label, WACenter);
+	WMSetLabelFont(label, font);
+	WMSetLabelText(label, _("Window Maker Preferences"));
+	WPrefsPackLabel(WPrefs.startup, label, 10);
 	WMReleaseFont(font);
 
-	WPrefs.versionL = WMCreateLabel(WPrefs.banner);
-	WMResizeWidget(WPrefs.versionL, FRAME_WIDTH - 20, 20);
-	WMMoveWidget(WPrefs.versionL, 10, 120);
-	WMSetLabelTextAlignment(WPrefs.versionL, WACenter);
-	sprintf(buffer, _("Version %s"), VERSION);
-	WMSetLabelText(WPrefs.versionL, buffer);
+	label = WMCreateLabel(WPrefs.startup);
+	WMSetLabelTextAlignment(label, WACenter);
+	snprintf(buffer, sizeof(buffer), _("Version %s"), VERSION);
+	WMSetLabelText(label, buffer);
+	WPrefsPackLabel(WPrefs.startup, label, 10);
 
-	WPrefs.statusL = WMCreateLabel(WPrefs.banner);
-	WMResizeWidget(WPrefs.statusL, FRAME_WIDTH - 20, 60);
-	WMMoveWidget(WPrefs.statusL, 10, 150);
+	WPrefs.statusL = WMCreateLabel(WPrefs.startup);
 	WMSetLabelTextAlignment(WPrefs.statusL, WACenter);
+	WMSetLabelText(WPrefs.statusL, _("Loading Window Maker configuration files..."));
+	statusSize = WMGetLabelPreferredSize(WPrefs.statusL);
+	WMSetLabelText(WPrefs.statusL, _("Initializing configuration panels..."));
+	size = WMGetLabelPreferredSize(WPrefs.statusL);
+	statusSize.width = WMAX(statusSize.width, size.width);
+	statusSize.height = WMAX(statusSize.height, size.height);
 	WMSetLabelText(WPrefs.statusL, _("Starting..."));
-
-	WMMapSubwidgets(WPrefs.win);
-
-	WMUnmapWidget(WPrefs.undosBtn);
-	WMUnmapWidget(WPrefs.undoBtn);
-	WMUnmapWidget(WPrefs.saveBtn);
+	size = WMGetLabelPreferredSize(WPrefs.statusL);
+	statusSize.width = WMAX(statusSize.width, size.width);
+	statusSize.height = WMAX(statusSize.height, size.height);
+	WMPackBoxSubview(WPrefs.startup, WPrefs.statusL, statusSize, False, 0);
+	WPrefs.startupSize = WMGetBoxMinimumSize(WPrefs.startup);
+	WPrefs.startupSize.width += 4;
+	WPrefs.startupSize.height += 4;
+	WMMapSubwidgets(WPrefs.startup);
+	WMMapWidget(WPrefs.startup);
 }
 
 static void showPanel(Panel * panel)
@@ -354,15 +306,9 @@ static void changeSection(WMWidget * self, void *data)
 		return;
 
 	if (WPrefs.currentPanel == NULL) {
-		WMDestroyWidget(WPrefs.nameL);
-		WMDestroyWidget(WPrefs.versionL);
-		WMDestroyWidget(WPrefs.statusL);
+		WMDestroyWidget(WPrefs.startup);
 
 		WMSetFrameRelief(WPrefs.banner, WRGroove);
-
-		/*      WMMapWidget(WPrefs.undosBtn);
-		   WMMapWidget(WPrefs.undoBtn);
-		 */
 		WMMapWidget(WPrefs.saveBtn);
 	}
 
@@ -523,11 +469,7 @@ void AddSection(Panel * panel, const char *iconFile)
 
 static void arrangePanels(void)
 {
-	WMSize content = wmksize(FRAME_WIDTH, FRAME_HEIGHT);
-	WPrefsWindowLayout layout = {
-		WPrefs.win, WPrefs.scrollV, WPrefs.panelScroll, WPrefs.banner,
-		WPrefs.balloonBtn, WPrefs.saveBtn, WPrefs.closeBtn
-	};
+	WMSize content = WPrefs.startupSize;
 	int i;
 
 	for (i = 0; i < WPrefs.sectionCount; i++) {
@@ -542,10 +484,13 @@ static void arrangePanels(void)
 			size = WMGetBoxMinimumSize(rec->box);
 			content.width = WMAX(content.width, size.width + 4);
 			content.height = WMAX(content.height, size.height + 4);
+		} else {
+			/* Unfinished legacy panels still use the original fixed geometry. */
+			content.width = WMAX(content.width, 524);
+			content.height = WMAX(content.height, 235);
 		}
 	}
-	WPrefsArrangeWindow(&layout, content);
-	WMUnmapWidget(WPrefs.saveBtn);
+	WPrefsSetWindowContentSize(&WPrefs.layout, content);
 }
 
 void Initialize(WMScreen * scr)
@@ -585,6 +530,12 @@ void Initialize(WMScreen * scr)
 	memset(&WPrefs, 0, sizeof(_WPrefs));
 	createMainWindow(scr);
 
+	WPrefs.layout = (WPrefsWindowLayout) {
+		WPrefs.win, WPrefs.scrollV, WPrefs.panelScroll, WPrefs.banner,
+		WPrefs.balloonBtn, WPrefs.saveBtn, WPrefs.closeBtn, NULL
+	};
+	WPrefsArrangeWindow(&WPrefs.layout, WPrefs.startupSize);
+	WMUnmapWidget(WPrefs.saveBtn);
 	WMRealizeWidget(WPrefs.win);
 
 	net_wm_pid = XInternAtom(dpy, "_NET_WM_PID", False);

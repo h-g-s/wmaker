@@ -270,7 +270,7 @@ static void drainEvents(Display *display)
 	}
 }
 
-static void testPanelLayout(WMScreen *screen)
+static void testPanelLayout(WMScreen *screen, Bool realized)
 {
 	WMWindow *window = WMCreateWindow(screen, "panelLayout");
 	WMScrollView *sections = WMCreateScrollView(window);
@@ -279,11 +279,11 @@ static void testPanelLayout(WMScreen *screen)
 	WMButton *help = WMCreateSwitchButton(window);
 	WMButton *save = WMCreateCommandButton(window);
 	WMButton *close = WMCreateCommandButton(window);
-	WPrefsWindowLayout layout = { window, sections, viewport, content, help, save, close };
+	WPrefsWindowLayout layout = { window, sections, viewport, content, help, save, close, NULL };
 	WMBox *panel = WPrefsCreatePanelBox(content);
 	WPrefsGroup group = WPrefsCreateGroup(panel, "A translated group heading");
 	WMButton *option = WMCreateSwitchButton(group.content);
-	WMSize size, before;
+	WMSize size, before, initial;
 	WMPoint position;
 	WMFont *font = WMSystemFontOfSize(screen, 32);
 
@@ -309,15 +309,25 @@ static void testPanelLayout(WMScreen *screen)
 	WMResizeWidget(content, 600, 400);
 	WMSetScrollViewRelief(viewport, WRFlat);
 	WMSetScrollViewContentView(viewport, WMWidgetView(content));
-	WMRealizeWidget(window);
-	WMMapWidget(window);
-	WPrefsArrangeWindow(&layout, wmksize(600, 400));
+	if (realized) {
+		WMRealizeWidget(window);
+		WMMapWidget(window);
+	}
+	WPrefsArrangeWindow(&layout, wmksize(300, 150));
+	if (!realized) {
+		WMRealizeWidget(window);
+		WMMapWidget(window);
+	}
+	initial = WMGetViewSize(WMWidgetView(window));
+	WPrefsSetWindowContentSize(&layout, wmksize(600, 400));
 	drainEvents(WMScreenDisplay(screen));
 	before = WMGetViewSize(WMWidgetView(window));
 	assert(before.width <= WMScreenWidth(screen) - 40);
 	assert(before.height <= WMScreenHeight(screen) - 80);
+	assert(before.width > initial.width && before.height > initial.height);
 	assert(!WMGetScrollViewHorizontalScroller(viewport));
 	assert(!WMGetScrollViewVerticalScroller(viewport));
+	assert(WMWidgetWidth(content) >= 600 && WMWidgetHeight(content) >= 400);
 	WMResizeWidget(window, 360, 360);
 	drainEvents(WMScreenDisplay(screen));
 	assert(WMGetScrollViewHorizontalScroller(viewport));
@@ -489,7 +499,8 @@ int main(int argc, char **argv)
 	screen = WMCreateScreen(display, DefaultScreen(display));
 	assert(screen);
 	if (!gallery) {
-		testPanelLayout(screen);
+		testPanelLayout(screen, False);
+		testPanelLayout(screen, True);
 		testPreviewButton(screen);
 		testImageButton(screen);
 		testFocusPanel(screen);

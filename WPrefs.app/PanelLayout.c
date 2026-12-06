@@ -48,13 +48,15 @@ void WPrefsPackLabel(WMBox *parent, WMLabel *label, int space)
 	WMPackBoxSubview(parent, label, WMGetLabelPreferredSize(label), False, space);
 }
 
-typedef struct {
+struct WPrefsWindowLayoutState {
 	WMScrollView *scroll;
 	WMFrame *content;
 	WMSize minimum;
-} PanelViewport;
+	WMBox *column;
+	WMSize footer;
+};
 
-static void resizeViewport(PanelViewport *viewport)
+static void resizeViewport(WPrefsWindowLayoutState *viewport)
 {
 	WMSize size = WMGetViewSize(WMWidgetView(viewport->scroll));
 	Bool horizontal = viewport->minimum.width > size.width;
@@ -96,11 +98,9 @@ static void viewportResized(void *data, WMNotification *notification)
 
 void WPrefsArrangeWindow(WPrefsWindowLayout *layout, WMSize contentSize)
 {
-	WMScreen *screen = WMWidgetScreen(layout->window);
 	WMBox *column = WMCreateBox(layout->window);
 	WMBox *actions = WMCreateBox(column);
-	WMSize footer, natural, maximum, visible;
-	PanelViewport *viewport = wmalloc(sizeof(*viewport));
+	WPrefsWindowLayoutState *viewport = wmalloc(sizeof(*viewport));
 
 	if (W_VIEW(layout->window)->flags.realized)
 		WMRealizeWidget(column);
@@ -112,31 +112,19 @@ void WPrefsArrangeWindow(WPrefsWindowLayout *layout, WMSize contentSize)
 	WMPackBoxSubview(actions, layout->help, WMGetButtonPreferredSize(layout->help), True, 12);
 	WPrefsPackButton(actions, layout->save, 12);
 	WPrefsPackButton(actions, layout->close, 0);
-	footer = WMGetBoxMinimumSize(actions);
+	viewport->footer = WMGetBoxMinimumSize(actions);
 
 	WMReparentWidget(layout->sections, column, 0, 0);
 	WMReparentWidget(layout->viewport, column, 0, 0);
 	WMPackBoxSubview(column, layout->sections, wmksize(500, WMWidgetHeight(layout->sections)), False, 8);
-	WMPackBoxSubview(column, layout->viewport, wmksize(contentSize.width + 20, 100), True, 8);
-	WMPackBoxSubview(column, actions, footer, False, 0);
-	natural = WMGetBoxMinimumSize(column);
-	natural.height += contentSize.height + 20 - 100;
-	maximum = wmksize(WMAX(1, (int)WMScreenWidth(screen) - 40),
-			  WMAX(1, (int)WMScreenHeight(screen) - 80));
-	visible = wmksize(WMIN(natural.width, maximum.width), WMIN(natural.height, maximum.height));
-	WMSetWindowMinSize(layout->window, WMIN(visible.width, WMAX(360, footer.width + 20)),
-			   WMIN(visible.height, 360));
-	WMSetWindowMaxSize(layout->window, maximum.width, maximum.height);
-	WMResizeWidget(layout->window, visible.width, visible.height);
-	WMSetWindowInitialPosition(layout->window, (WMScreenWidth(screen) - visible.width) / 2,
-				   (WMScreenHeight(screen) - visible.height) / 2);
-	WMResizeWidget(column, visible.width, visible.height);
+	WMPackBoxSubview(column, layout->viewport, wmksize(1, 100), True, 8);
+	WMPackBoxSubview(column, actions, viewport->footer, False, 0);
 	WMSetViewExpandsToParent(WMWidgetView(column), 0, 0, 0, 0);
 
 	viewport->scroll = layout->viewport;
 	viewport->content = layout->content;
-	viewport->minimum = contentSize;
-	resizeViewport(viewport);
+	viewport->column = column;
+	layout->state = viewport;
 	WMSetViewNotifySizeChanges(WMWidgetView(layout->viewport), True);
 	WMAddNotificationObserver(viewportResized, viewport, WMViewSizeDidChangeNotification,
 				  WMWidgetView(layout->viewport));
@@ -144,4 +132,28 @@ void WPrefsArrangeWindow(WPrefsWindowLayout *layout, WMSize contentSize)
 	WMMapSubwidgets(actions);
 	WMMapSubwidgets(column);
 	WMMapWidget(column);
+	WPrefsSetWindowContentSize(layout, contentSize);
+}
+
+void WPrefsSetWindowContentSize(WPrefsWindowLayout *layout, WMSize contentSize)
+{
+	WPrefsWindowLayoutState *viewport = layout->state;
+	WMScreen *screen = WMWidgetScreen(layout->window);
+	WMSize natural = WMGetBoxMinimumSize(viewport->column);
+	WMSize maximum, visible;
+
+	natural.width = WMAX(natural.width, contentSize.width + 40);
+	natural.height += contentSize.height + 20 - 100;
+	maximum = wmksize(WMAX(1, (int)WMScreenWidth(screen) - 40),
+			  WMAX(1, (int)WMScreenHeight(screen) - 80));
+	visible = wmksize(WMIN(natural.width, maximum.width), WMIN(natural.height, maximum.height));
+	WMSetWindowMinSize(layout->window, WMIN(visible.width, WMAX(360, viewport->footer.width + 20)),
+			   WMIN(visible.height, 360));
+	WMSetWindowMaxSize(layout->window, maximum.width, maximum.height);
+	viewport->minimum = contentSize;
+	WMResizeWidget(layout->window, visible.width, visible.height);
+	WMSetWindowInitialPosition(layout->window, (WMScreenWidth(screen) - visible.width) / 2,
+				   (WMScreenHeight(screen) - visible.height) / 2);
+	WMResizeWidget(viewport->column, visible.width, visible.height);
+	resizeViewport(viewport);
 }

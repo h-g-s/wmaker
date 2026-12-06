@@ -15,6 +15,8 @@ void WPrefsPackGroup(WMBox *parent, WPrefsGroup *group, Bool expand, int space);
 void WPrefsPackButton(WMBox *parent, WMButton *button, int space);
 void WPrefsPackLabel(WMBox *parent, WMLabel *label, int space);
 
+typedef struct WPrefsWindowLayoutState WPrefsWindowLayoutState;
+
 typedef struct {
 	WMWindow *window;
 	WMScrollView *sections;
@@ -23,9 +25,11 @@ typedef struct {
 	WMButton *help;
 	WMButton *save;
 	WMButton *close;
+	WPrefsWindowLayoutState *state;
 } WPrefsWindowLayout;
 
-/* Called once after safe-to-measure panes have been constructed. */
+/* Arrange once, then update the content size after measuring the panels. */
 void WPrefsArrangeWindow(WPrefsWindowLayout *layout, WMSize contentSize);
+void WPrefsSetWindowContentSize(WPrefsWindowLayout *layout, WMSize contentSize);
 
 #endif
